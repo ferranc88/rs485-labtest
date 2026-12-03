@@ -130,11 +130,28 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--slave-port", required=True,
                     help="port de l'extrem que fa eco (B), p.ex. /dev/ttyUSB1")
     _battery_opts(pd)
+
+    pmg = sub.add_parser("margin",
+                         help="troba EXACTAMENT quin desajust de baud aguanta el link")
+    _common(pmg)
+    pmg.add_argument("--slave-port", default=None,
+                     help="arrenca el slave aqui (com duo); si no, ha d'estar ja corrent")
+    pmg.add_argument("--step", type=float, default=0.25,
+                     help="pas de l'escombrat, en %% (per defecte 0.25)")
+    pmg.add_argument("--max-offset", type=float, default=6.0,
+                     help="desajust maxim a provar, en %% (per defecte 6.0)")
+    pmg.add_argument("--max-fer", type=float, default=0.0,
+                     help="FER tolerat abans de considerar-ho trencat (0 = cap)")
+    pmg.add_argument("--size", type=int, default=64, help="mida de trama (bytes)")
+    pmg.add_argument("--duration", type=float, default=2.0,
+                     help="segons de trafic per cada punt de l'escombrat")
+    pmg.add_argument("--no-refine", dest="refine", action="store_false",
+                     help="no afinar per biseccio (nomes l'escombrat gruixut)")
     return ap
 
 
-def _run_duo(args: argparse.Namespace) -> None:
-    """Arrenca el slave com a subproces i corre la bateria des del mateix PC."""
+def _start_slave(args: argparse.Namespace) -> subprocess.Popen[bytes]:
+    """Arrenca el slave com a subproces al mateix PC (mode duo/margin)."""
     cmd = [sys.executable, "-m", "rs485_labtest", "slave",
            "--port", args.slave_port, "--baud", str(args.baud),
            "--parity", args.parity, "--stopbits", str(args.stopbits)]
@@ -143,19 +160,77 @@ def _run_duo(args: argparse.Namespace) -> None:
                              stderr=subprocess.PIPE)
     time.sleep(1.0)
     if slave.poll() is not None:
-        err = b""
-        if slave.stderr is not None:
-            err = slave.stderr.read()
+        err = slave.stderr.read() if slave.stderr is not None else b""
         sys.exit(f"[duo] el slave ha mort en arrencar:\n{err.decode(errors='replace').strip()}")
+    return slave
+
+
+def _stop_slave(slave: subprocess.Popen[bytes]) -> None:
+    slave.terminate()
+    try:
+        slave.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        slave.kill()
+    log.info("[duo] slave aturat")
+
+
+def _run_duo(args: argparse.Namespace) -> None:
+    """Arrenca el slave com a subproces i corre la bateria des del mateix PC."""
+    slave = _start_slave(args)
     try:
         run_battery(args)          # fa sys.exit amb 0/1
     finally:
-        slave.terminate()
-        try:
-            slave.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            slave.kill()
-        log.info("[duo] slave aturat")
+        _stop_slave(slave)
+
+
+def _run_margin(args: argparse.Namespace) -> None:
+    """Escombra el desajust de baud i troba EXACTAMENT on es trenca el link."""
+    slave = _start_slave(args) if getattr(args, "slave_port", None) else None
+    try:
+        ser = open_port(args.port, args.baud, args.parity, args.stopbits)
+        eng = TestEngine(ser, seed=0)
+        nominal = ser.baudrate
+        print(f"\n=== MARGE DE TOLERANCIA DE BAUD === nominal {nominal} bps "
+              f"(pas {args.step}%, max +/-{args.max_offset}%, FER<={args.max_fer})\n")
+
+        def show(res: dict) -> None:
+            off = res.get("baud_offset_pct", 0.0)
+            if res.get("baud_set_failed"):
+                print(f"   {off:+6.2f}%  l'adaptador no arriba a "
+                      f"{res.get('baud_skewed')} bps (sostre)")
+                return
+            tx = res.get("tx", 0)
+            errs = res["crc_err"] + res["mismatch"] + res["seq_err"] + res["timeout"]
+            fer = (errs / tx) if tx else 1.0
+            tag = "ok" if fer <= args.max_fer else "TRENCAT"
+            print(f"   {off:+6.2f}%  FER {100 * fer:7.3f}%  tx={tx:<5} {tag}")
+
+        margins = {}
+        for direction, label in ((1, "+"), (-1, "-")):
+            print(f"  direccio {label} (master {'per sobre' if direction > 0 else 'per sota'}):")
+            r = eng.find_baud_margin(direction, step_pct=args.step,
+                                     max_pct=args.max_offset, max_fer=args.max_fer,
+                                     size=args.size, duration_s=args.duration,
+                                     refine=args.refine, on_step=show)
+            margins[direction] = r["margin_pct"]
+            if r["ceiling"]:
+                extra = " (limitat pel SOSTRE de l'adaptador, no pel link)"
+            elif r["reached_max"]:
+                extra = f" (sense trencament fins a {args.max_offset}%)"
+            else:
+                extra = ""
+            print(f"   -> marge {r['margin_pct']:+.2f}%{extra}\n")
+        ser.close()
+
+        pos, neg = margins[1], margins[-1]
+        lo = int(round(nominal * (1 + neg / 100.0)))
+        hi = int(round(nominal * (1 + pos / 100.0)))
+        print(f"=== El link aguanta de {neg:+.2f}% a {pos:+.2f}% "
+              f"respecte de {nominal} bps ===")
+        print(f"    (el master pot anar de {lo} a {hi} bps; el slave fix a {nominal})")
+    finally:
+        if slave is not None:
+            _stop_slave(slave)
 
 
 def _resolve_interface(args: argparse.Namespace) -> None:
@@ -196,6 +271,8 @@ def _dispatch(args: argparse.Namespace) -> None:
         _resolve_interface(args)
         _validate_tests(args)
         _run_duo(args)
+    elif args.mode == "margin":
+        _run_margin(args)
     else:
         ser = open_port(args.port, args.baud, args.parity, args.stopbits)
         eng = TestEngine(ser, seed=0)

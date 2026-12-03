@@ -8,6 +8,7 @@ import pytest
 import rs485_labtest.transport as transport
 from fakes import FakeTransport, PerfectDUT
 from rs485_labtest.battery import battery_plan
+from rs485_labtest.cli import build_parser
 from rs485_labtest.engine import TestEngine, min_exchange_timeout
 from rs485_labtest.protocol import HDR_LEN, T_CMD_BAUD, FrameReader
 from rs485_labtest.transport import BaudNotSupported, open_port
@@ -194,6 +195,55 @@ def test_battery_plan_offsets_included_when_selected():
     kinds = [k for _, k, _ in plan]
     assert kinds.count("offset") == 6
     assert kinds.count("traffic") == 0
+
+
+# ----------------------------------------- escombrat fi del marge (find_baud_margin)
+def test_find_baud_margin_locates_the_breaking_point():
+    from fakes import BaudSensitiveDUT
+    tp = FakeTransport(BaudSensitiveDUT(nominal=115200, tolerance_pct=2.0))
+    eng = TestEngine(tp, seed=1)
+    r = eng.find_baud_margin(+1, step_pct=0.25, max_pct=4.0, duration_s=0.1)
+    assert r["first_bad_pct"] is not None            # s'ha trobat el trencament
+    assert 1.8 <= r["margin_pct"] <= 2.25            # a prop de la tolerancia real
+    assert not r["ceiling"] and not r["reached_max"]
+    assert tp.baudrate == 115200                     # baud restaurat al final
+
+
+def test_find_baud_margin_negative_direction():
+    from fakes import BaudSensitiveDUT
+    tp = FakeTransport(BaudSensitiveDUT(nominal=115200, tolerance_pct=2.0))
+    eng = TestEngine(tp, seed=1)
+    r = eng.find_baud_margin(-1, step_pct=0.25, max_pct=4.0, duration_s=0.1)
+    assert r["margin_pct"] < 0                        # marge negatiu
+    assert -2.25 <= r["margin_pct"] <= -1.8
+
+
+def test_find_baud_margin_perfect_dut_reaches_max():
+    tp = FakeTransport(PerfectDUT())
+    eng = TestEngine(tp, seed=1)
+    r = eng.find_baud_margin(+1, step_pct=0.5, max_pct=1.0, duration_s=0.1)
+    assert r["reached_max"] is True
+    assert r["first_bad_pct"] is None
+    assert r["margin_pct"] == pytest.approx(1.0)
+
+
+def test_find_baud_margin_reports_adapter_ceiling():
+    # l'adaptador no pot pujar gaire: el limit es el SOSTRE, no el link
+    tp = FakeTransport(PerfectDUT(), max_baud=115776)   # ~ +0.5% de 115200
+    eng = TestEngine(tp, seed=1)
+    r = eng.find_baud_margin(+1, step_pct=0.25, max_pct=4.0, duration_s=0.1)
+    assert r["ceiling"] is True
+    assert r["margin_pct"] < 1.0
+
+
+def test_cli_margin_parser():
+    args = build_parser().parse_args(
+        ["margin", "--port", "A", "--slave-port", "B", "--step", "0.1",
+         "--max-offset", "5", "--no-refine"])
+    assert args.mode == "margin"
+    assert args.step == 0.1 and args.max_offset == 5.0
+    assert args.refine is False
+    assert build_parser().parse_args(["margin", "--port", "A"]).refine is True
 
 
 def test_slave_obeys_nonstandard_remote_baud():

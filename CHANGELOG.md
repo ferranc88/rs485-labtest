@@ -9,6 +9,13 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 ## [Unreleased]
 
 ### Added
+- **Subcomanda `margin`**: troba EXACTAMENT fins on aguanta el link el desajust
+  de baud. Escombra l'offset en passos fins (per defecte 0,25 %) fins que el FER
+  supera el llindar i afina el punt de trencament per bisecció, en les dues
+  direccions (+ i −), centrat al baud que li passes. Dona el marge exacte i el
+  rang de baud real del master (p.ex. "de −2,00% a +2,00%, 301056–313344 bps").
+  Complementa el test `baud_offset` (que només prova ±1/2/3%). Distingeix el
+  sostre de l'adaptador del límit real del link. `TestEngine.find_baud_margin`.
 - **Perfil `endurance` (~24 h) i `--stress-first`** per a burn-in intensiu.
   L'`endurance` dedica el gruix del temps als tests de càrrega sostinguda
   (BER i `failsafe_paused` ~7,5 h cadascun). `--stress-first` reordena la

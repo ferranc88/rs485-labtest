@@ -305,6 +305,78 @@ class TestEngine:
         res["baud_skewed"] = skewed
         return res
 
+    def find_baud_margin(self, direction: int, step_pct: float = 0.25,
+                         max_pct: float = 6.0, max_fer: float = 0.0,
+                         pattern: str = "random", size: int = 64,
+                         duration_s: float = 2.0, timeout: float = 0.3,
+                         refine: bool = True,
+                         on_step: Callable[[dict[str, Any]], None] | None = None
+                         ) -> dict[str, Any]:
+        """Troba EXACTAMENT quin desajust de baud aguanta el link en una direccio.
+
+        Escombra el desajust des de 0 en passos de ``step_pct`` % fins que el
+        FER supera ``max_fer`` (o fins a ``max_pct``), i despres afina el punt
+        de trencament per biseccio entre l'ultim bo i el primer dolent.
+
+        ``direction``: +1 (baud del master per sobre) o -1 (per sota). Retorna
+        el marge (ultim offset que passa), el primer que falla, i la serie.
+        """
+        sign = 1.0 if direction >= 0 else -1.0
+
+        def fer_at(off: float) -> tuple[float, dict[str, Any]]:
+            res = self.run_baud_offset_test(
+                f"margin{sign * off:+g}%", sign * off, pattern=pattern,
+                size=size, gap_ms=0, duration_s=duration_s, timeout=timeout)
+            if on_step is not None:
+                on_step(res)
+            if res.get("baud_set_failed"):
+                return float("inf"), res         # l'adaptador no arriba al baud
+            tx = res["tx"]
+            if tx == 0:
+                return 1.0, res                  # res no ha passat: trencat
+            errs = res["crc_err"] + res["mismatch"] + res["seq_err"] + res["timeout"]
+            return errs / tx, res
+
+        steps: list[dict[str, Any]] = []
+        last_good = 0.0
+        first_bad: float | None = None
+        ceiling = False
+        off = step_pct
+        while off <= max_pct + 1e-9:
+            fer, res = fer_at(off)
+            steps.append(dict(offset_pct=sign * off, fer=fer,
+                              baud_set_failed=bool(res.get("baud_set_failed")),
+                              tx=res["tx"], ok=res["ok"]))
+            if res.get("baud_set_failed"):
+                ceiling = True                   # sostre de l'adaptador, no del link
+                break
+            if fer > max_fer:
+                first_bad = off
+                break
+            last_good = off
+            off = round(off + step_pct, 6)
+
+        # afinar per biseccio entre last_good i first_bad
+        if refine and first_bad is not None:
+            lo, hi = last_good, first_bad
+            for _ in range(5):                   # ~step/32 de precisio
+                mid = (lo + hi) / 2.0
+                fer, res = fer_at(mid)
+                steps.append(dict(offset_pct=sign * mid, fer=fer, refine=True,
+                                  baud_set_failed=bool(res.get("baud_set_failed")),
+                                  tx=res["tx"], ok=res["ok"]))
+                if res.get("baud_set_failed") or fer > max_fer:
+                    hi = mid
+                else:
+                    lo = mid
+            last_good = lo
+            first_bad = hi
+
+        return dict(direction=int(sign), margin_pct=sign * last_good,
+                    first_bad_pct=(sign * first_bad if first_bad is not None else None),
+                    ceiling=ceiling, reached_max=(first_bad is None and not ceiling),
+                    baud=self.ser.baudrate, steps=steps)
+
     def sanity_ping(self, tries: int = 5) -> tuple[int, int]:
         """Comprova que el link respon (usat post-colisio)."""
         ok = 0

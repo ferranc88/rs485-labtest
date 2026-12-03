@@ -103,6 +103,7 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `master` | test individual manual amb parametres lliures |
 | `battery` | bateria automatitzada de 13 tests (18 corrides) + informes |
 | `duo` | arrenca el `slave` com a subproces i corre la `battery` des d'un sol PC |
+| `margin` | escombra el desajust de baud i troba EXACTAMENT fins on aguanta el link |
 
 Cada test s'explica pel camí (què fa i per què) tant a la TUI com en mode pla.
 Pots triar un subconjunt amb `--tests` (per defecte, tots):
@@ -121,6 +122,22 @@ El `baud_offset` mesura el **marge de tolerància de baud** del link: el
 master es desplaça ±1/2/3% (el slave no es toca) i s'apunta on comença el
 FER. ±1% ha de passar (`--baud-margin`); ±2/3% són caracterització — clau
 per a convertidors que re-clocken el senyal, com el NDR6.
+
+Si en lloc de 3 punts fixos vols el **límit exacte**, fes servir la subcomanda
+`margin`: escombra el desajust en passos fins (per defecte 0,25 %) i afina el
+punt de trencament per bisecció, en les dues direccions, centrat al baud que
+li passes:
+
+```bash
+rs485-labtest margin --port /dev/ttyACM0 --slave-port /dev/ttyACM1 --baud 307200
+# ...
+# === El link aguanta de -2.00% a +2.00% respecte de 307200 bps ===
+#     (el master pot anar de 301056 a 313344 bps; el slave fix a 307200)
+```
+
+Flags: `--step` (pas de l'escombrat), `--max-offset` (desajust màxim a provar),
+`--max-fer` (FER tolerat), `--duration` (segons per punt), `--no-refine`. Sense
+`--slave-port` assumeix que el slave ja corre a l'altre extrem.
 
 ## Interfícies suportades
 
