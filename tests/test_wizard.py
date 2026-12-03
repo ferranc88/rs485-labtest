@@ -68,6 +68,24 @@ def test_build_namespace_battery_has_no_slave_port():
     assert not hasattr(ns, "slave_port")
 
 
+def test_build_namespace_margin_has_margin_fields():
+    mode, ns = build_namespace(dict(mode="margin", port="A", baud=307200,
+                                    step=0.1, max_offset=5.0, size=32,
+                                    duration=1.5))
+    assert mode == "margin"
+    assert ns.baud == 307200
+    assert ns.step == 0.1 and ns.max_offset == 5.0
+    assert ns.size == 32 and ns.duration == 1.5
+    assert ns.refine is True
+    assert ns.slave_port is None              # no s'ha donat -> slave ja corrent
+
+
+def test_build_namespace_margin_with_slave_port_and_defaults():
+    _, ns = build_namespace(dict(mode="margin", port="A", slave_port="B"))
+    assert ns.slave_port == "B"
+    assert ns.step == 0.25 and ns.max_offset == 6.0    # defaults de la CLI
+
+
 def test_build_namespace_empty_tests_becomes_none():
     _, ns = build_namespace(dict(mode="battery", port="A", tests=[]))
     assert ns.tests is None

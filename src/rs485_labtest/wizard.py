@@ -26,7 +26,7 @@ from .interfaces import (
     interface_for_wires,
 )
 
-_MODES = ("duo", "battery", "slave")
+_MODES = ("duo", "battery", "slave", "margin")
 _LIVE = ("auto", "rich", "plain")
 _PROFILES = ("smoke", "standard", "soak", "endurance")
 
@@ -146,6 +146,13 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
     )
     if mode == "duo":
         ns.slave_port = answers["slave_port"]
+    elif mode == "margin":
+        ns.slave_port = answers.get("slave_port")       # pot ser None (slave ja corrent)
+        ns.step = float(answers.get("step", 0.25))
+        ns.max_offset = float(answers.get("max_offset", 6.0))
+        ns.size = int(answers.get("size", 64))
+        ns.duration = float(answers.get("duration", 2.0))
+        ns.refine = bool(answers.get("refine", True))
     return mode, ns
 
 
@@ -316,7 +323,8 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
     _explain(console,
              "duo = tot des d'aquest PC (arrenca el slave sol i corre la bateria).",
              "battery = nomes el master (el slave ja corre en un altre PC).",
-             "slave = nomes l'extrem que fa eco (per a l'altre PC).")
+             "slave = nomes l'extrem que fa eco (per a l'altre PC).",
+             "margin = troba EXACTAMENT quin desajust de baud aguanta el link.")
     answers["mode"] = Prompt.ask(
         "Mode", choices=list(_MODES), default="duo")
 
@@ -331,6 +339,12 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
                  "Ha de ser un adaptador diferent del master, connectat a "
                  "l'altra banda del DUT.")
         answers["slave_port"] = _ask_port(console, "Port slave (B)")
+    elif answers["mode"] == "margin":
+        _explain(console,
+                 "El slave pot arrencar aqui mateix (com duo) o ja estar corrent "
+                 "a l'altre extrem del link.")
+        if Confirm.ask("Arrenco jo el slave en un altre port?", default=True):
+            answers["slave_port"] = _ask_port(console, "Port slave (B)")
 
     _explain(console,
              "Velocitat de treball del test. S'accepta qualsevol valor, tambe "
@@ -352,6 +366,28 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
             "Retard artificial abans de l'eco (µs)", default=0)
         _maybe_save(console, answers)
         return build_namespace(answers)
+
+    if answers["mode"] == "margin":
+        _explain(console,
+                 "El marge es mesura CENTRAT en aquest baud: s'escombra el baud "
+                 "del master +/- fins que el link es trenca (ja l'has posat a dalt).",
+                 "Pas de l'escombrat en %: mes petit = mes precis pero mes lent.")
+        answers["step"] = FloatPrompt.ask("Pas de l'escombrat (%)", default=0.25)
+        _explain(console,
+                 "Desajust maxim a provar en %: si no es trenca abans, para aqui.")
+        answers["max_offset"] = FloatPrompt.ask("Desajust màxim (%)", default=6.0)
+        _explain(console,
+                 "FER tolerat abans de considerar-ho trencat (0 = cap error).")
+        answers["max_fer"] = FloatPrompt.ask("Llindar FER", default=0.0)
+        answers["size"] = IntPrompt.ask("Mida de trama (bytes)", default=64)
+        _explain(console, "Segons de trafic per cada punt de l'escombrat.")
+        answers["duration"] = FloatPrompt.ask("Durada per punt (s)", default=2.0)
+        mode, ns = build_namespace(answers)
+        _print_summary(console, mode, ns)
+        _maybe_save(console, answers)
+        if not Confirm.ask("[bold]Llenço?[/]", default=True):
+            raise SystemExit("cancel·lat per l'usuari")
+        return mode, ns
 
     _explain(console,
              "A cada baud extra es repeteix un subconjunt representatiu de "
@@ -426,6 +462,19 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
 
 def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # pragma: no cover
     from rich.panel import Panel
+
+    if mode == "margin":
+        sp = getattr(ns, "slave_port", None)
+        lines = ["[bold]mode[/] margin (marge de baud)",
+                 f"[bold]port[/] {ns.port}",
+                 (f"[bold]slave[/] {sp}" if sp
+                  else "[bold]slave[/] ja corrent a l'altre extrem"),
+                 f"[bold]baud central[/] {ns.baud}",
+                 f"[bold]escombrat[/] pas {ns.step}% · màx ±{ns.max_offset}% "
+                 f"· FER≤{ns.max_fer} · {ns.duration}s/punt"]
+        console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
+                            border_style="bright_cyan", title_align="left"))
+        return
 
     lines = [f"[bold]mode[/] {mode}", f"[bold]port[/] {ns.port}"]
     if mode == "duo":

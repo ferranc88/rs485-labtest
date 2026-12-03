@@ -16,6 +16,8 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
   rang de baud real del master (p.ex. "de −2,00% a +2,00%, 301056–313344 bps").
   Complementa el test `baud_offset` (que només prova ±1/2/3%). Distingeix el
   sostre de l'adaptador del límit real del link. `TestEngine.find_baud_margin`.
+  L'assistent (`wizard`) ofereix el mode `margin` amb les seves preguntes
+  pròpies (baud central, pas, màxim, FER, durada) i pot arrencar el slave.
 - **Perfil `endurance` (~24 h) i `--stress-first`** per a burn-in intensiu.
   L'`endurance` dedica el gruix del temps als tests de càrrega sostinguda
   (BER i `failsafe_paused` ~7,5 h cadascun). `--stress-first` reordena la
