@@ -104,6 +104,11 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `battery` | bateria automatitzada de 13 tests (18 corrides) + informes |
 | `duo` | arrenca el `slave` com a subproces i corre la `battery` des d'un sol PC |
 | `margin` | escombra el desajust de baud i troba EXACTAMENT fins on aguanta el link |
+| `compare` | compara dues corrides (p.ex. cobre vs fibra) i marca les regressions |
+| `fiber-events` | proves guiades: desconnectar la fibra i reiniciar el convertidor |
+
+Per validar mediaconverters (cobre → fibra → comparar), segueix
+[docs/METODOLOGIA_MEDIACONVERTERS.md](docs/METODOLOGIA_MEDIACONVERTERS.md).
 
 Cada test s'explica pel camí (què fa i per què) tant a la TUI com en mode pla.
 Pots triar un subconjunt amb `--tests` (per defecte, tots):

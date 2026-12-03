@@ -132,7 +132,9 @@ def test_duo_smoke_battery_passes_on_virtual_link(tmp_path):
         doc = json.load(f)
     assert doc["meta"]["aborted"] is False
     assert doc["meta"]["seed"] == 42
-    assert len(doc["results"]) == 18          # 12 del nucli + 6 desajustos de baud
+    assert len(doc["results"]) == 19          # 12 + control d'eco + 6 desajustos
+    echo = next(r for r in doc["results"] if r["name"].startswith("local_echo_check"))
+    assert echo["verdict"] == "PASS"          # el banc no fa eco local
     verdicts = {r["name"]: r["verdict"] for r in doc["results"]}
     assert all(v in ("PASS", "INFO") for v in verdicts.values()), verdicts
     assert "RESULTAT GLOBAL: PASS" in proc.stdout

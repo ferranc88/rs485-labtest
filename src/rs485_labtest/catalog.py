@@ -27,6 +27,7 @@ TEST_ORDER: list[str] = [
     "pattern_0x00_DC", "pattern_0xFF_DC", "saturation_250B", "failsafe_paused",
     "idle_monitor", "collision_blind", "post_collision", "ber_random_long",
     "baud_offset", "fullduplex_load", "fullduplex_sat250",
+    "local_echo_check",
 ]
 
 # Tests que nomes tenen sentit segons el duplex de la interficie.
@@ -141,6 +142,14 @@ TEST_CATALOG: dict[str, TestInfo] = {
         "why": "Estressa els buffers del convertidor en els dos sentits a la "
                "vegada. FAIL aqui amb la resta neta = falta de memoria o "
                "d'ample de banda del cami de tornada, no integritat de senyal.",
+    },
+    "local_echo_check": {
+        "title": "Control d'eco local",
+        "icon": "🪞",
+        "what": "Envia trames que el slave ignora (ACK) i exigeix que no torni res.",
+        "why": "Si el convertidor o l'adaptador retornen el que transmets, el "
+               "master es veuria a si mateix i tot donaria PASS en fals. FAIL "
+               "aqui invalida la resta de resultats.",
     },
     "baud_offset": {
         "title": "Marge de tolerancia de baud",

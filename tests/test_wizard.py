@@ -86,6 +86,15 @@ def test_build_namespace_margin_with_slave_port_and_defaults():
     assert ns.step == 0.25 and ns.max_offset == 6.0    # defaults de la CLI
 
 
+def test_build_namespace_fiber_events_fields():
+    mode, ns = build_namespace(dict(mode="fiber-events", port="A", slave_port="B",
+                                    window=20.0, power=False, label="NDR6_fibra"))
+    assert mode == "fiber-events"
+    assert ns.slave_port == "B" and ns.window == 20.0 and ns.power is False
+    assert ns.cut == 10.0 and ns.recovery_timeout == 60.0     # defaults de la CLI
+    assert ns.label == "NDR6_fibra"
+
+
 def test_build_namespace_empty_tests_becomes_none():
     _, ns = build_namespace(dict(mode="battery", port="A", tests=[]))
     assert ns.tests is None

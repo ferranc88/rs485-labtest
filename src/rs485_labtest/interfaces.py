@@ -101,6 +101,9 @@ INTERFACES: dict[str, InterfaceInfo] = {
 
 # Guia que aplica a qualsevol interficie (el nivell UART es comu a totes).
 COMMON_HINTS: list[str] = [
+    "**local_echo_check FAIL** -> alguna cosa del cami (adaptador o "
+    "convertidor) retorna el que el master transmet: la resta de PASS poden "
+    "ser falsos. Revisa l'eco local abans de mirar res mes.",
     "**Mismatch (payload corrupte amb framing valid)** -> marge de bit "
     "degradat: jitter, slew-rate o reflexions.",
     "**p99 >> p50** -> turnaround no determinista (auto-baud o buffers).",

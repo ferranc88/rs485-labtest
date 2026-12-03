@@ -385,3 +385,51 @@ class TestEngine:
             self.seq += 1
             ok += (st == "ok")
         return ok, tries
+
+    def run_local_echo_check(self, name: str, frames: int = 20,
+                             timeout: float = 0.2) -> dict[str, Any]:
+        """Control negatiu: detecta un eco LOCAL (adaptador o convertidor).
+
+        El slave nomes respon a trames DATA, i el master dona per bona la
+        primera trama que coincideix. Si alguna cosa del cami retorna el que el
+        master transmet, el master veuria la seva propia trama i la comptaria
+        com a bona: tota la bateria podria passar sense que el senyal arribes
+        mai a l'altre extrem. Aqui s'envien trames ACK, que el slave IGNORA:
+        el bus ha de quedar mut. Qualsevol trama o byte que torni es eco local
+        (o soroll), i invalida la resta de resultats.
+        """
+        res: dict[str, Any] = dict(
+            name=name, duration_s=None, baud=self.ser.baudrate,
+            local_echo_check=True, local_echo_frames=0,
+            tx=0, ok=0, crc_err=0, mismatch=0, seq_err=0, timeout=0,
+            junk_bytes=0, latencies_ms=[])
+        timeout = min_exchange_timeout(self.ser.baudrate, 8, timeout)
+        reader = FrameReader()
+        self.ser.reset_input_buffer()
+        for _ in range(frames):
+            self.ser.write(build_frame(T_ACK, self.seq, b"\xEC\x40\xEC\x40\xEC\x40\xEC\x40"))
+            self.ser.flush()
+            res["tx"] += 1
+            self.seq += 1
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                data = self.ser.read(self.ser.in_waiting or 1)
+                if data:
+                    res["local_echo_frames"] += len(reader.feed(data))
+            res["junk_bytes"] = reader.junk
+            self._emit(res)
+        return res
+
+    def ping_until_ok(self, max_s: float, tries_per_round: int = 1) -> float | None:
+        """Repeteix pings fins que un respon; retorna els segons que ha trigat.
+
+        Per mesurar el temps de recuperacio despres d'un tall (fibra o
+        alimentacio). None si no s'ha recuperat dins de ``max_s``.
+        """
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < max_s:
+            st, _, _ = self._exchange(T_DATA, b"\xA5\x5A\xF0\x0F", timeout=0.3)
+            self.seq += 1
+            if st == "ok":
+                return time.monotonic() - t0
+        return None

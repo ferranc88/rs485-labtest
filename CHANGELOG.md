@@ -9,6 +9,20 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 ## [Unreleased]
 
 ### Added
+- **Validació de mediaconverters** (metodologia a
+  `docs/METODOLOGIA_MEDIACONVERTERS.md`: cobre → fibra → comparar):
+  - **Control d'eco local** (`local_echo_check`), just després del `sanity`:
+    envia trames ACK que el slave ignora i exigeix que no torni res. Tapa un
+    forat real: si el camí retorna el que el master transmet, el master es
+    veia a si mateix i tota la bateria podia donar PASS en fals.
+  - **`compare`**: compara dues corrides (bateria o `margin`) test a test;
+    marca regressions (passa a la referència i falla al DUT), calcula el
+    retard afegit (mediana de Δp50) i el marge de baud consumit; avisa si les
+    corrides no són comparables. Surt amb 1 si hi ha regressions.
+  - **`margin` desa JSON** (`--label`, `--outdir`) per poder comparar-lo.
+  - **`fiber-events`**: proves guiades de pèrdua de llum (desconnectar /
+    reconnectar fibra) i reinici del convertidor; detecta brossa al bus,
+    fibra que no és al camí, i mesura el temps de recuperació. També al wizard.
 - **Subcomanda `margin`**: troba EXACTAMENT fins on aguanta el link el desajust
   de baud. Escombra l'offset en passos fins (per defecte 0,25 %) fins que el FER
   supera el llindar i afina el punt de trencament per bisecció, en les dues

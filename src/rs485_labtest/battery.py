@@ -53,6 +53,7 @@ def battery_plan(profile: str, bauds: list[int], base_baud: int,
 
     core: list[tuple[str, str, dict[str, Any]]] = [
         ("sanity",            "traffic", dict(pattern="counter", size=8,   gap_ms=20,  duration_s=d["short"])),
+        ("local_echo_check",  "echo",    dict(frames=20)),
         ("turnaround_gap0",   "traffic", dict(pattern="random",  size=8,   gap_ms=0,   duration_s=d["med"])),
         ("min_frames",        "traffic", dict(pattern="random",  size=1,   gap_ms=0,   duration_s=d["short"])),
         ("pattern_0x55",      "traffic", dict(pattern="0x55",    size=64,  gap_ms=0,   duration_s=d["med"])),
@@ -82,9 +83,11 @@ def battery_plan(profile: str, bauds: list[int], base_baud: int,
 
     if stress_first:
         # sanity primer (valida el banc), despres la carrega dura, despres la resta
-        head = [t for t in core if t[0] == "sanity"]
+        # el sanity i el control d'eco van sempre davant: validen la resta
+        first = ("sanity", "local_echo_check")
+        head = [t for t in core if t[0] in first]
         stress = [t for t in core if t[0] in STRESS_TESTS]
-        rest = [t for t in core if t[0] != "sanity" and t[0] not in STRESS_TESTS]
+        rest = [t for t in core if t[0] not in first and t[0] not in STRESS_TESTS]
         core = head + stress + rest
 
     plan = [(f"{name}@{base_baud}", kind, kw) for name, kind, kw in core]
@@ -113,6 +116,15 @@ def verdict(res: dict[str, Any], max_fer: float,
             max_p99_ms: float) -> tuple[str, list[str]]:
     """Aplica criteris. Retorna (PASS/FAIL/INFO, [motius])."""
     reasons = []
+    if res.get("local_echo_check"):
+        if res["local_echo_frames"] > 0:
+            reasons.append(f"{res['local_echo_frames']} trames retornades que el slave "
+                           f"ignora: ECO LOCAL (adaptador o convertidor); la resta "
+                           f"de resultats NO es fiable")
+        if res["junk_bytes"] > 0:
+            reasons.append(f"{res['junk_bytes']}B rebuts amb el slave callat "
+                           f"(eco parcial o soroll)")
+        return ("FAIL" if reasons else "PASS"), reasons
     if res.get("idle_test"):
         if res["raw_bytes"] > 0:
             reasons.append(f"{res['raw_bytes']}B rebuts amb bus en repos (failsafe sospitos)")
@@ -229,7 +241,7 @@ def run_battery(args: argparse.Namespace, transport: Transport | None = None,
                         tests=getattr(args, "tests", None), duplex=duplex,
                         stress_first=bool(getattr(args, "stress_first", False)))
     n_tests = sum(1 for _, k, _ in plan
-                  if k in ("traffic", "idle", "ping", "offset", "fullduplex"))
+                  if k in ("traffic", "idle", "ping", "offset", "fullduplex", "echo"))
 
     results = []
     all_lat_rows = []
@@ -259,6 +271,8 @@ def run_battery(args: argparse.Namespace, transport: Transport | None = None,
                 res = eng.run_traffic_test(name, **kw)
             elif kind == "fullduplex":
                 res = eng.run_fullduplex_test(name, **kw)
+            elif kind == "echo":
+                res = eng.run_local_echo_check(name, **kw)
             elif kind == "offset":
                 res = eng.run_baud_offset_test(name, **kw)
                 res["offset_required"] = (

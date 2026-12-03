@@ -12,7 +12,7 @@ from rs485_labtest.catalog import (
 
 def test_order_and_catalog_are_consistent():
     assert set(TEST_ORDER) == set(TEST_CATALOG)
-    assert len(TEST_ORDER) == 15
+    assert len(TEST_ORDER) == 16
 
 
 def test_duplex_specific_sets_are_known_and_disjoint():
