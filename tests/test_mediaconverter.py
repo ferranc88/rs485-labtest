@@ -2,7 +2,7 @@
 
 - control d'eco local (detecta un cami que retorna el que el master transmet)
 - comparacio de corrides (cobre vs fibra)
-- proves guiades (perdua de llum i reinici del convertidor)
+- campanya cobre-fibra (les dues fases i la comparacio, d'una tirada)
 """
 
 import glob
@@ -16,14 +16,11 @@ from fakes import (
     LocalEchoDUT,
     NoisyIdleDUT,
     PerfectDUT,
-    SwitchableDUT,
-    make_operator,
 )
 from rs485_labtest import cli
 from rs485_labtest.battery import battery_plan, verdict
 from rs485_labtest.compare import compare_reports, report_kind
 from rs485_labtest.engine import TestEngine
-from rs485_labtest.guided import run_fiber_events
 
 
 # ============================================================ eco local
@@ -179,82 +176,77 @@ def test_margin_cli_writes_json_that_compare_understands(tmp_path, monkeypatch):
     assert "1.00 punts" in md                    # el convertidor menja 1 punt
 
 
-# ============================================================ proves guiades
-FAST = dict(window_s=0.15, cut_s=0.15, recovery_s=0.6, traffic_s=0.2)
+# ============================================================ campanya cobre-fibra
+def _campaign(monkeypatch, tmp_path, duts, extra, answers=("",)):
+    """Corre 'cobre-fibra' amb transports falsos.
 
+    ``duts`` = {"cobre": fabrica, "fibra": fabrica}; la fase activa la fixa
+    l'operador simulat quan l'eina li demana el canvi de muntatge.
+    """
+    from rs485_labtest import battery
 
-def _run(dut, **op):
-    eng = TestEngine(FakeTransport(dut), seed=1)
-    return {r["name"]: r for r in run_fiber_events(
-        eng, make_operator(dut, **op), lambda m: None, **FAST)}
+    state = {"phase": None}
+    replies = list(answers)
 
+    def fake_input(msg=""):
+        if "COBRE" in msg:
+            state["phase"] = "cobre"
+        elif "MEDIACONVERTERS" in msg:
+            state["phase"] = "fibra"
+        return replies.pop(0) if replies and "[s/N]" in msg else ""
 
-def test_guided_good_converter_passes_everything():
-    res = _run(SwitchableDUT())
-    assert set(res) == {"pre_check", "fiber_cut_glitch", "fiber_cut_isolates",
-                        "fiber_cut_silent", "fiber_reconnect_glitch",
-                        "fiber_recovery", "power_off_glitch", "power_on_glitch",
-                        "power_recovery"}
-    assert all(r["verdict"] == "PASS" for r in res.values()), res
-    assert res["fiber_recovery"]["recovery_s"] is not None
+    def fake_open(port, baud, parity="N", stopbits=1):
+        return FakeTransport(duts[state["phase"]](baud), baudrate=baud)
 
-
-def test_guided_detects_fiber_not_in_the_path():
-    res = _run(SwitchableDUT(), bypass=True)
-    r = res["fiber_cut_isolates"]
-    assert r["verdict"] == "FAIL"
-    assert "NO es al cami" in r["reasons"][0]
-
-
-def test_guided_detects_garbage_on_reconnect():
-    res = _run(SwitchableDUT(), noise_on={"RECONNECTA": 7})
-    assert res["fiber_reconnect_glitch"]["verdict"] == "FAIL"
-    assert res["fiber_reconnect_glitch"]["junk_bytes"] == 7
-    assert res["fiber_cut_silent"]["verdict"] == "PASS"
-
-
-def test_guided_detects_garbage_on_power_up():
-    res = _run(SwitchableDUT(), noise_on={"ENGEGAR": 3})
-    assert res["power_on_glitch"]["verdict"] == "FAIL"
-
-
-def test_guided_detects_no_recovery():
-    res = _run(SwitchableDUT(), never_recover=True)
-    assert res["fiber_recovery"]["verdict"] == "FAIL"
-    assert "no s'ha recuperat" in res["fiber_recovery"]["reasons"][0]
-
-
-def test_guided_without_power_section():
-    dut = SwitchableDUT()
-    eng = TestEngine(FakeTransport(dut), seed=1)
-    out = run_fiber_events(eng, make_operator(dut), lambda m: None,
-                           include_power=False, **FAST)
-    assert not any(r["name"].startswith("power_") for r in out)
-
-
-def test_guided_stops_if_link_is_dead_from_the_start():
-    dut = SwitchableDUT()
-    dut.connected = False
-    eng = TestEngine(FakeTransport(dut), seed=1)
-    out = run_fiber_events(eng, make_operator(dut), lambda m: None, **FAST)
-    assert [r["name"] for r in out] == ["pre_check"]
-    assert out[0]["verdict"] == "FAIL"
-
-
-def test_fiber_events_cli_writes_report(tmp_path, monkeypatch):
-    dut = SwitchableDUT()
-    monkeypatch.setattr(cli, "open_port", lambda *a, **k: FakeTransport(dut))
-    ask = make_operator(dut)
-    monkeypatch.setattr("builtins.input", lambda msg="": ask(msg))
+    monkeypatch.setattr("builtins.input", fake_input)
+    monkeypatch.setattr(cli, "open_port", fake_open)
+    monkeypatch.setattr(battery, "open_port", fake_open)
+    monkeypatch.setattr(cli, "_start_slave", lambda a: None)   # sense subprocessos
+    monkeypatch.setattr(cli, "_stop_slave", lambda s: None)
     with pytest.raises(SystemExit) as ei:
-        cli.main(["fiber-events", "--port", "x", "--window", "0.15", "--cut",
-                  "0.15", "--recovery-timeout", "0.6", "--traffic", "0.2",
-                  "--label", "t", "--outdir", str(tmp_path)])
-    assert ei.value.code == 0
-    doc = json.load(open(glob.glob(str(tmp_path / "rs485fiber_t_*.json"))[0],
-                         encoding="utf-8"))
-    assert doc["meta"]["kind"] == "fiber-events"
-    assert len(doc["results"]) == 9
-    md = open(glob.glob(str(tmp_path / "rs485fiber_t_*.md"))[0],
+        cli.main(["cobre-fibra", "--port", "A", "--slave-port", "B",
+                  "--baud", "115200", "--profile", "smoke",
+                  "--tests", "sanity", "local_echo_check",
+                  "--label", "t", "--outdir", str(tmp_path),
+                  "--live", "plain", "--notify", "off", *extra])
+    return ei.value.code
+
+
+def test_campaign_runs_copper_then_fiber_and_compares(monkeypatch, tmp_path):
+    # cobre perfecte; la fibra passa la bateria pero nomes aguanta ±0.5% de baud
+    code = _campaign(monkeypatch, tmp_path,
+                     {"cobre": lambda b: PerfectDUT(),
+                      "fibra": lambda b: BaudSensitiveDUT(nominal=b, tolerance_pct=0.5)},
+                     ["--margin-step", "1", "--margin-max", "2",
+                      "--margin-duration", "0.05"])
+    assert code == 1                                  # el marge de la fibra cau < ±1%
+    cobre = json.load(open(glob.glob(str(tmp_path / "rs485_t_cobre_*.json"))[0],
+                           encoding="utf-8"))
+    fibra = json.load(open(glob.glob(str(tmp_path / "rs485_t_fibra_*.json"))[0],
+                           encoding="utf-8"))
+    assert cobre["meta"]["seed"] == fibra["meta"]["seed"]    # mateixa seed
+    assert glob.glob(str(tmp_path / "rs485margin_t_cobre_*.json"))
+    assert glob.glob(str(tmp_path / "rs485margin_t_fibra_*.json"))
+    md = open(glob.glob(str(tmp_path / "rs485_t_cobre_vs_fibra_*.md"))[0],
               encoding="utf-8").read()
-    assert "fiber_cut_isolates" in md
+    assert "Cap test que passi a la referencia falla al DUT" in md   # bateria igual
+    assert "Comparacio de marge de baud" in md
+    assert "per sota de ±1.0%" in md
+
+
+def test_campaign_without_margin_and_no_regressions(monkeypatch, tmp_path):
+    code = _campaign(monkeypatch, tmp_path,
+                     {"cobre": lambda b: PerfectDUT(), "fibra": lambda b: PerfectDUT()},
+                     ["--no-margin"])
+    assert code == 0
+    assert not glob.glob(str(tmp_path / "rs485margin_*.json"))
+    assert glob.glob(str(tmp_path / "rs485_t_cobre_vs_fibra_*.md"))
+
+
+def test_campaign_stops_if_copper_bench_has_local_echo(monkeypatch, tmp_path):
+    # banc que fa eco local: la comparacio no valdria res; l'operador diu que no
+    code = _campaign(monkeypatch, tmp_path,
+                     {"cobre": lambda b: LocalEchoDUT(), "fibra": lambda b: PerfectDUT()},
+                     ["--no-margin"], answers=("n",))
+    assert "eco local" in str(code)
+    assert not glob.glob(str(tmp_path / "rs485_t_fibra_*.json"))   # no ha seguit

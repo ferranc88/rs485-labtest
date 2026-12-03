@@ -231,52 +231,6 @@ class LocalEchoDUT(BaseDUT):
         super().on_write(data, tp)
 
 
-class SwitchableDUT(BaseDUT):
-    """Link amb estat controlable, per a les proves guiades de fibra.
-
-    ``connected=False`` simula fibra tallada o convertidor apagat (no hi ha
-    eco). ``noise_pending`` injecta brossa al bus al proper poll (amb un petit
-    retard perque sobrevisqui al reset_input_buffer que fa la mesura).
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.connected = True
-        self.noise_pending = 0
-
-    def handle_frame(self, ftype: int, seq: int, payload: bytes,
-                     tp: FakeTransport) -> None:
-        if self.connected:
-            super().handle_frame(ftype, seq, payload, tp)
-
-    def on_poll(self, tp: FakeTransport, now: float) -> None:
-        if self.noise_pending:
-            tp.deliver(b"\x5a" * self.noise_pending, delay_s=0.02)
-            self.noise_pending = 0
-
-
-def make_operator(dut: SwitchableDUT, *, bypass: bool = False,
-                  never_recover: bool = False,
-                  noise_on: dict[str, int] | None = None) -> Any:
-    """Operador simulat per a run_fiber_events: actua segons la instruccio.
-
-    - ``bypass``: la fibra no es al cami (desconnectar-la no talla res).
-    - ``never_recover``: en reconnectar/engegar, el link no torna.
-    - ``noise_on``: {paraula clau: bytes} brossa en fer aquella accio.
-    """
-    def ask(msg: str) -> None:
-        if "DESCONNECTA" in msg or "APAGA" in msg:
-            if not bypass:
-                dut.connected = False
-        elif "RECONNECTA" in msg or "ENGEGAR" in msg:
-            if not never_recover:
-                dut.connected = True
-        for key, n in (noise_on or {}).items():
-            if key in msg:
-                dut.noise_pending = n
-    return ask
-
-
 class LatchUpDUT(BaseDUT):
     """Deixa de respondre despres d'una colisio: post_collision ha de donar FAIL.
 

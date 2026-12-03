@@ -160,25 +160,21 @@ def build_parser() -> argparse.ArgumentParser:
     pcmp.add_argument("dut", help="informe JSON a comparar (p.ex. el de fibra)")
     pcmp.add_argument("--out", default=None, help="desa la comparacio en aquest .md")
 
-    pfe = sub.add_parser("fiber-events",
-                         help="proves guiades: perdua de llum i reinici del convertidor")
-    _common(pfe)
-    pfe.add_argument("--slave-port", default=None,
-                     help="arrenca el slave aqui (com duo); si no, ha d'estar ja corrent")
-    pfe.add_argument("--interface", choices=list(INTERFACES), default=DEFAULT_INTERFACE)
-    pfe.add_argument("--label", default="", help="identificador (p.ex. NDR6_fibra)")
-    pfe.add_argument("--notes", default="", help="notes de l'operador per a l'informe")
-    pfe.add_argument("--outdir", default="results")
-    pfe.add_argument("--window", type=float, default=15.0,
-                     help="segons que tens per fer cada accio fisica (per defecte 15)")
-    pfe.add_argument("--cut", type=float, default=10.0,
-                     help="segons escoltant el bus amb la fibra tallada (per defecte 10)")
-    pfe.add_argument("--recovery-timeout", type=float, default=60.0,
-                     help="temps maxim per recuperar-se (per defecte 60 s)")
-    pfe.add_argument("--traffic", type=float, default=5.0,
-                     help="segons de trafic per validar cada recuperacio (per defecte 5)")
-    pfe.add_argument("--no-power", dest="power", action="store_false",
-                     help="salta la prova de reinici del convertidor")
+    pcf = sub.add_parser("cobre-fibra",
+                         help="campanya: bateria en coure, canvi als mediaconverters, "
+                              "la mateixa bateria en fibra i comparacio automatica")
+    _common(pcf)
+    pcf.add_argument("--slave-port", required=True,
+                     help="port de l'extrem que fa eco (B), al mateix PC")
+    _battery_opts(pcf)
+    pcf.add_argument("--no-margin", dest="margin", action="store_false",
+                     help="no mesurar el marge de baud a cada fase")
+    pcf.add_argument("--margin-step", type=float, default=0.25,
+                     help="pas de l'escombrat del marge, en %% (per defecte 0.25)")
+    pcf.add_argument("--margin-max", type=float, default=6.0,
+                     help="desajust maxim del marge, en %% (per defecte 6.0)")
+    pcf.add_argument("--margin-duration", type=float, default=2.0,
+                     help="segons de trafic per punt del marge (per defecte 2)")
     return ap
 
 
@@ -231,9 +227,13 @@ def _run_duo(args: argparse.Namespace) -> None:
         _stop_slave(slave)
 
 
-def _run_margin(args: argparse.Namespace) -> None:
-    """Escombra el desajust de baud i troba EXACTAMENT on es trenca el link."""
+def _run_margin(args: argparse.Namespace) -> str:
+    """Escombra el desajust de baud i troba EXACTAMENT on es trenca el link.
+
+    Retorna la ruta del JSON desat (per poder-lo comparar).
+    """
     slave = _start_slave(args) if getattr(args, "slave_port", None) else None
+    path = ""
     try:
         ser = open_port(args.port, args.baud, args.parity, args.stopbits)
         eng = TestEngine(ser, seed=0)
@@ -306,6 +306,7 @@ def _run_margin(args: argparse.Namespace) -> None:
     finally:
         if slave is not None:
             _stop_slave(slave)
+    return path
 
 
 def _run_compare(args: argparse.Namespace) -> None:
@@ -326,66 +327,93 @@ def _run_compare(args: argparse.Namespace) -> None:
     sys.exit(1 if regressions else 0)
 
 
-def _run_fiber_events(args: argparse.Namespace) -> None:
-    """Proves guiades de fibra: l'operador actua, l'eina mesura i jutja."""
-    from .guided import run_fiber_events
-    from .report import write_reports
+_PHASES = (
+    ("cobre", "Connecta el muntatge de COBRE: adaptador A ── cable curt "
+              "(120 ohm als extrems) ── adaptador B."),
+    ("fibra", "Ara posa els MEDIACONVERTERS al mig: adaptador A → conv. → fibra "
+              "→ conv. → adaptador B. No canviis res mes del banc."),
+)
 
-    stamp = _stamp()
-    label = args.label or "unlabeled"
-    os.makedirs(args.outdir, exist_ok=True)
-    base = os.path.join(args.outdir, f"rs485fiber_{label}_{stamp}")
-    results: list[dict[str, Any]] = []
-    aborted = False
-    t0 = time.monotonic()
 
-    slave = _start_slave(args) if getattr(args, "slave_port", None) else None
-    try:
-        ser = open_port(args.port, args.baud, args.parity, args.stopbits)
-        eng = TestEngine(ser, seed=0)
-        print(f"\n=== PROVES GUIADES DE FIBRA === {args.port} @ {ser.baudrate} bps")
-        print("Faras accions fisiques (desconnectar fibra, apagar el convertidor);"
-              " l'eina mesura el bus mentre passen.")
+def _echo_failed(results: list[dict[str, Any]]) -> bool:
+    return any(r["name"].startswith("local_echo_check") and r["verdict"] == "FAIL"
+               for r in results)
 
-        def ask(msg: str) -> None:
-            input(f"\n>>> {msg} ")
 
+def _run_cobre_fibra(args: argparse.Namespace) -> None:
+    """Campanya: bateria en coure, canvi de muntatge, la mateixa en fibra, comparar.
+
+    Les dues fases fan servir els mateixos parametres i la MATEIXA seed, de
+    manera que l'unica diferencia es el medi. Al final es compara tot sol i
+    es desa un informe de comparacio; surt amb 1 si hi ha regressions.
+    """
+    import copy
+    import random
+
+    from .battery import execute_battery
+    from .compare import compare_reports, load_report
+    from .notify import build_notifier
+
+    if args.seed is None:                      # mateixos payloads als dos medis
+        args.seed = random.randrange(2**31)
+    label = args.label or "dut"
+    done: dict[str, dict[str, Any]] = {}
+
+    for tag, instruction in _PHASES:
+        print(f"\n{'=' * 72}\n  FASE {tag.upper()}   (seed {args.seed})\n{'=' * 72}")
+        input(f">>> {instruction}\n    Prem Enter quan estigui llest. ")
+        a = copy.copy(args)
+        a.label = f"{label}_{tag}"
+        slave = _start_slave(a)
         try:
-            run_fiber_events(eng, ask, print, window_s=args.window,
-                             cut_s=args.cut, recovery_s=args.recovery_timeout,
-                             traffic_s=getattr(args, "traffic", 5.0),
-                             include_power=args.power, results=results)
-        except (KeyboardInterrupt, EOFError):
-            aborted = True
-            print("\n!! Proves interrompudes - es desa l'informe parcial")
+            out = execute_battery(a)
         finally:
-            ser.close()
-    finally:
-        if slave is not None:
             _stop_slave(slave)
+        done[tag] = dict(battery=out["json"])
+        if out["aborted"]:
+            sys.exit(f"[cobre-fibra] fase {tag} interrompuda: campanya aturada")
+        if tag == "cobre" and _echo_failed(out["results"]):
+            ans = input("\n!! El control d'eco local ha FALLAT en coure: el banc no "
+                        "es fiable i la comparacio tampoc ho seria.\n"
+                        "   Continuar igualment? [s/N] ")
+            if ans.strip().lower() not in ("s", "si", "sí", "y", "yes"):
+                sys.exit("[cobre-fibra] aturat: arregla l'eco local del banc abans "
+                         "de comparar")
+        if args.margin:
+            m = argparse.Namespace(
+                port=a.port, slave_port=a.slave_port, baud=a.baud, parity=a.parity,
+                stopbits=a.stopbits, step=args.margin_step,
+                max_offset=args.margin_max, max_fer=a.max_fer, size=64,
+                duration=args.margin_duration, refine=True, label=a.label,
+                notes=a.notes, outdir=a.outdir)
+            done[tag]["margin"] = _run_margin(m)
 
-    print("\n=== RESULTATS ===")
-    for r in results:
-        rec = r.get("recovery_s")
-        extra = f"  (recuperat en {rec} s)" if rec is not None else ""
-        print(f"  {r['verdict']:<4} {r['name']}{extra}")
-        for reason in r["reasons"]:
-            print(f"         - {reason}")
+    # ---- comparacio automatica
+    parts: list[str] = []
+    total = 0
+    for key in ("battery", "margin"):
+        if done["cobre"].get(key) and done["fibra"].get(key):
+            md, reg = compare_reports(load_report(done["cobre"][key]),
+                                      load_report(done["fibra"][key]),
+                                      f"{label}_cobre", f"{label}_fibra")
+            parts.append(md)
+            total += reg
+    report = "\n\n".join(parts)
+    path = os.path.join(args.outdir, f"rs485_{label}_cobre_vs_fibra_{_stamp()}.md")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(report)
+    print("\n" + report)
+    print(f"=== COBRE vs FIBRA: {total} regressions ===")
+    print(f"Comparacio desada a: {path}")
 
-    meta = dict(kind="fiber-events", script_version=__version__,
-                timestamp_utc=stamp, label=label, port=args.port,
-                base_baud=args.baud, parity=args.parity, stopbits=args.stopbits,
-                profile="fiber-events", seed=0, bauds=[], max_fer=0.0,
-                max_p99_ms=0.0, interface=args.interface,
-                operator_notes=args.notes,
-                elapsed_s=round(time.monotonic() - t0, 1), aborted=aborted,
-                **_env_meta())
-    write_reports(base, meta, results, [])
-    n_fail = sum(1 for r in results if r["verdict"] == "FAIL")
-    print(f"\n=== RESULTAT GLOBAL: {'FAIL' if n_fail or aborted else 'PASS'} "
-          f"({n_fail} FAIL / {len(results)} proves) ===")
-    print(f"Informes: {base}.json  {base}.md")
-    sys.exit(1 if n_fail or aborted else 0)
+    notifier = build_notifier(args)
+    if notifier is not None:
+        extra = [ln.replace("*", "").lstrip("- ") for ln in report.splitlines()
+                 if ln.startswith("- **Retard afegit**") or "consumeix de mitjana" in ln]
+        notifier.send("\n".join([f"🔁 rs485-labtest — {label}: cobre vs fibra",
+                                 f"Regressions: {total}", *extra,
+                                 f"Informe: {os.path.basename(path)}"]))
+    sys.exit(1 if total else 0)
 
 
 def _resolve_interface(args: argparse.Namespace) -> None:
@@ -430,8 +458,11 @@ def _dispatch(args: argparse.Namespace) -> None:
         _run_margin(args)
     elif args.mode == "compare":
         _run_compare(args)
-    elif args.mode == "fiber-events":
-        _run_fiber_events(args)
+    elif args.mode == "cobre-fibra":
+        args.bauds = list(dict.fromkeys(args.bauds))
+        _resolve_interface(args)
+        _validate_tests(args)
+        _run_cobre_fibra(args)
     else:
         ser = open_port(args.port, args.baud, args.parity, args.stopbits)
         eng = TestEngine(ser, seed=0)

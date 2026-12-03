@@ -190,6 +190,13 @@ def ber_bound(res: dict[str, Any], size: int) -> tuple[float | None, bool | None
 
 def run_battery(args: argparse.Namespace, transport: Transport | None = None,
                 monitor: Monitor | None = None) -> None:
+    """Corre la bateria i surt del proces: 1 si hi ha cap FAIL o s'interromp."""
+    out = execute_battery(args, transport=transport, monitor=monitor)
+    sys.exit(1 if out["n_fail"] or out["aborted"] else 0)
+
+
+def execute_battery(args: argparse.Namespace, transport: Transport | None = None,
+                    monitor: Monitor | None = None) -> dict[str, Any]:
     """Orquestra la bateria completa i escriu els informes.
 
     Surt del proces amb codi 1 si hi ha cap FAIL o la corrida s'interromp.
@@ -308,4 +315,5 @@ def run_battery(args: argparse.Namespace, transport: Transport | None = None,
     write_reports(base, meta, results, all_lat_rows)
     n_fail = sum(1 for r in results if r["verdict"] == "FAIL")
     monitor.battery_end(results, n_fail, meta["elapsed_s"], base)
-    sys.exit(1 if n_fail or aborted else 0)
+    return dict(base=base, json=base + ".json", n_fail=n_fail, aborted=aborted,
+                results=results)

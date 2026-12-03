@@ -20,9 +20,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
     retard afegit (mediana de Δp50) i el marge de baud consumit; avisa si les
     corrides no són comparables. Surt amb 1 si hi ha regressions.
   - **`margin` desa JSON** (`--label`, `--outdir`) per poder comparar-lo.
-  - **`fiber-events`**: proves guiades de pèrdua de llum (desconnectar /
-    reconnectar fibra) i reinici del convertidor; detecta brossa al bus,
-    fibra que no és al camí, i mesura el temps de recuperació. També al wizard.
+  - **Mode `cobre-fibra`**: campanya d'una tirada. Bateria (i `margin`) en
+    coure, demana el canvi als mediaconverters, la mateixa bateria amb la
+    mateixa seed en fibra, i comparació automàtica desada en `.md` (codi 1 si
+    hi ha regressions; resum per Telegram si està configurat). S'atura si el
+    control d'eco local falla en coure. També al wizard.
+  - `execute_battery()`: la bateria sense `sys.exit`, per poder-la encadenar.
 - **Subcomanda `margin`**: troba EXACTAMENT fins on aguanta el link el desajust
   de baud. Escombra l'offset en passos fins (per defecte 0,25 %) fins que el FER
   supera el llindar i afina el punt de trencament per bisecció, en les dues

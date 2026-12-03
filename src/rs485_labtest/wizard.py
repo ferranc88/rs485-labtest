@@ -26,7 +26,7 @@ from .interfaces import (
     interface_for_wires,
 )
 
-_MODES = ("duo", "battery", "slave", "margin", "fiber-events")
+_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra")
 _LIVE = ("auto", "rich", "plain")
 _PROFILES = ("smoke", "standard", "soak", "endurance")
 
@@ -153,12 +153,12 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.size = int(answers.get("size", 64))
         ns.duration = float(answers.get("duration", 2.0))
         ns.refine = bool(answers.get("refine", True))
-    elif mode == "fiber-events":
-        ns.slave_port = answers.get("slave_port")
-        ns.window = float(answers.get("window", 15.0))
-        ns.cut = float(answers.get("cut", 10.0))
-        ns.recovery_timeout = float(answers.get("recovery_timeout", 60.0))
-        ns.power = bool(answers.get("power", True))
+    elif mode == "cobre-fibra":
+        ns.slave_port = answers["slave_port"]
+        ns.margin = bool(answers.get("margin", True))
+        ns.margin_step = float(answers.get("margin_step", 0.25))
+        ns.margin_max = float(answers.get("margin_max", 6.0))
+        ns.margin_duration = float(answers.get("margin_duration", 2.0))
     return mode, ns
 
 
@@ -331,8 +331,8 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
              "battery = nomes el master (el slave ja corre en un altre PC).",
              "slave = nomes l'extrem que fa eco (per a l'altre PC).",
              "margin = troba EXACTAMENT quin desajust de baud aguanta el link.",
-             "fiber-events = proves guiades: desconnectar la fibra i reiniciar "
-             "el convertidor.")
+             "cobre-fibra = campanya: la bateria en coure, canvies als "
+             "mediaconverters, la mateixa en fibra, i ho compara sol.")
     answers["mode"] = Prompt.ask(
         "Mode", choices=list(_MODES), default="duo")
 
@@ -341,13 +341,13 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
              "Millor una ruta /dev/serial/by-id/... : els ttyUSBn ballen entre "
              "replugs i pots acabar testejant el link al reves.")
     answers["port"] = _ask_port(console, "Port màster (A)")
-    if answers["mode"] == "duo":
+    if answers["mode"] in ("duo", "cobre-fibra"):
         _explain(console,
                  "El port de l'altre extrem del link (el que fara eco).",
                  "Ha de ser un adaptador diferent del master, connectat a "
                  "l'altra banda del DUT.")
         answers["slave_port"] = _ask_port(console, "Port slave (B)")
-    elif answers["mode"] in ("margin", "fiber-events"):
+    elif answers["mode"] == "margin":
         _explain(console,
                  "El slave pot arrencar aqui mateix (com duo) o ja estar corrent "
                  "a l'altre extrem del link.")
@@ -393,27 +393,6 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
         _explain(console,
                  "Etiqueta de la corrida; surt al nom de l'informe JSON i serveix "
                  "per comparar-lo despres. Ex: NDR6_cobre o NDR6_fibra")
-        answers["label"] = Prompt.ask("Etiqueta", default="")
-        mode, ns = build_namespace(answers)
-        _print_summary(console, mode, ns)
-        _maybe_save(console, answers)
-        if not Confirm.ask("[bold]Llenço?[/]", default=True):
-            raise SystemExit("cancel·lat per l'usuari")
-        return mode, ns
-
-    if answers["mode"] == "fiber-events":
-        _explain(console,
-                 "Proves guiades: et demanare que desconnectis la fibra i que "
-                 "apaguis el convertidor; mentrestant escolto el bus RS-485.",
-                 "Per a cada accio tindras una finestra de temps per fer-la.")
-        answers["window"] = FloatPrompt.ask("Segons per fer cada accio", default=15.0)
-        _explain(console,
-                 "Tambe pots provar el reinici: apagar i tornar a engegar un "
-                 "convertidor, per veure si escup brossa en arrencar.")
-        answers["power"] = Confirm.ask("Provar tambe el reinici del convertidor?",
-                                       default=True)
-        _explain(console,
-                 "Identifica el muntatge; surt al nom dels informes. Ex: NDR6_fibra")
         answers["label"] = Prompt.ask("Etiqueta", default="")
         mode, ns = build_namespace(answers)
         _print_summary(console, mode, ns)
@@ -485,6 +464,14 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
 
     _ask_notify(console, answers)
 
+    if answers["mode"] == "cobre-fibra":
+        _explain(console,
+                 "A cada fase es mesura tambe el marge de baud (margin): la "
+                 "diferencia cobre/fibra diu quant pressupost de temps es menja "
+                 "el convertidor. Allarga una mica cada fase.")
+        answers["margin"] = Confirm.ask("Mesurar tambe el marge de baud a cada fase?",
+                                        default=True)
+
     mode, ns = build_namespace(answers)
     _print_summary(console, mode, ns)
     _maybe_save(console, answers)
@@ -509,22 +496,12 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                             border_style="bright_cyan", title_align="left"))
         return
 
-    if mode == "fiber-events":
-        sp = getattr(ns, "slave_port", None)
-        lines = ["[bold]mode[/] fiber-events (proves guiades de fibra)",
-                 f"[bold]port[/] {ns.port}",
-                 (f"[bold]slave[/] {sp}" if sp
-                  else "[bold]slave[/] ja corrent a l'altre extrem"),
-                 f"[bold]baud[/] {ns.baud}",
-                 f"[bold]finestra[/] {ns.window:g} s per accio · reinici: "
-                 f"{'si' if ns.power else 'no'}",
-                 f"[bold]label[/] {ns.label or '—'}"]
-        console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
-                            border_style="bright_cyan", title_align="left"))
-        return
-
     lines = [f"[bold]mode[/] {mode}", f"[bold]port[/] {ns.port}"]
-    if mode == "duo":
+    if mode == "cobre-fibra":
+        lines[0] = ("[bold]mode[/] cobre-fibra (coure → canvi als mediaconverters → "
+                    "fibra → comparacio)"
+                    + ("  · amb marge de baud" if getattr(ns, "margin", False) else ""))
+    if mode in ("duo", "cobre-fibra"):
         lines.append(f"[bold]slave[/] {ns.slave_port}")
     lines.append(f"[bold]baud[/] {ns.baud}"
                  + (f"  +{ns.bauds}" if ns.bauds else ""))

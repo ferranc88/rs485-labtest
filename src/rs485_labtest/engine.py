@@ -419,17 +419,3 @@ class TestEngine:
             res["junk_bytes"] = reader.junk
             self._emit(res)
         return res
-
-    def ping_until_ok(self, max_s: float, tries_per_round: int = 1) -> float | None:
-        """Repeteix pings fins que un respon; retorna els segons que ha trigat.
-
-        Per mesurar el temps de recuperacio despres d'un tall (fibra o
-        alimentacio). None si no s'ha recuperat dins de ``max_s``.
-        """
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < max_s:
-            st, _, _ = self._exchange(T_DATA, b"\xA5\x5A\xF0\x0F", timeout=0.3)
-            self.seq += 1
-            if st == "ok":
-                return time.monotonic() - t0
-        return None

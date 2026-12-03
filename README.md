@@ -105,7 +105,7 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `duo` | arrenca el `slave` com a subproces i corre la `battery` des d'un sol PC |
 | `margin` | escombra el desajust de baud i troba EXACTAMENT fins on aguanta el link |
 | `compare` | compara dues corrides (p.ex. cobre vs fibra) i marca les regressions |
-| `fiber-events` | proves guiades: desconnectar la fibra i reiniciar el convertidor |
+| `cobre-fibra` | campanya: bateria en coure, canvi als mediaconverters, la mateixa en fibra i comparació automàtica |
 
 Per validar mediaconverters (cobre → fibra → comparar), segueix
 [docs/METODOLOGIA_MEDIACONVERTERS.md](docs/METODOLOGIA_MEDIACONVERTERS.md).
