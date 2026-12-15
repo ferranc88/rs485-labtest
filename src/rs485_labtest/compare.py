@@ -5,8 +5,8 @@ el medi. El que passa en cobre i falla en fibra es atribuible als
 mediaconverters; el que falla als dos es del banc. Les diferencies de
 latencia i de marge de baud mesuren el que AFEGEIX el convertidor.
 
-Accepta informes de bateria (``battery``/``duo``) o de ``margin``; no es
-poden barrejar.
+Accepta informes de bateria (``battery``/``duo``), de ``margin`` o de ``bus``;
+no es poden barrejar.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ import statistics
 from typing import Any
 
 # Si difereixen, la comparacio no es justa (la seed no: nomes canvia el payload)
-FAIR_BATTERY = ("profile", "base_baud", "interface", "parity", "stopbits")
+FAIR_BATTERY = ("script_version", "profile", "base_baud", "interface", "parity", "stopbits")
 FAIR_MARGIN = ("baud", "step", "size", "duration", "max_fer")
+FAIR_BUS = ("script_version", "install", "baud", "format", "nodes", "max_baud",
+            "nominal", "duration", "soak", "max_fer", "break_fer")
 _OK = ("PASS", "INFO")
 
 
@@ -28,12 +30,14 @@ def load_report(path: str) -> dict[str, Any]:
 
 
 def report_kind(doc: dict[str, Any]) -> str:
-    """``battery`` o ``margin`` segons l'estructura de l'informe."""
+    """``battery``, ``margin`` o ``bus`` segons l'estructura de l'informe."""
+    if doc.get("meta", {}).get("kind") == "bus":
+        return "bus"
     if doc.get("meta", {}).get("kind") == "margin" or "margins" in doc:
         return "margin"
     if "results" in doc:
         return "battery"
-    raise ValueError("format d'informe desconegut (ni bateria ni margin)")
+    raise ValueError("format d'informe desconegut (ni bateria, ni margin, ni bus)")
 
 
 # ------------------------------------------------------------------ utilitats
@@ -198,6 +202,66 @@ def compare_margin(base: dict[str, Any], dut: dict[str, Any],
     return "\n".join(out), regressions
 
 
+# ------------------------------------------------------------------ bus
+def compare_bus(base: dict[str, Any], dut: dict[str, Any],
+                base_name: str, dut_name: str) -> tuple[str, int]:
+    """Limits del mateix bus en dos medis. Regressio = el DUT en te un de pitjor."""
+    out = [f"# Comparacio de bus: {base_name} (referencia) vs {dut_name}", ""]
+    unfair = _fairness(base["meta"], dut["meta"], FAIR_BUS)
+    if unfair:
+        out += ["> ⚠️ **Les corrides no son del tot comparables:** "
+                + "; ".join(unfair), ""]
+
+    def nominal_ok(d: dict[str, Any]) -> float | None:
+        return None if d["nominal"] is None else float(d["nominal"]["state"] == "net")
+
+    def ramp(key: str) -> Any:
+        return lambda d: d["ramps"].get(key, {}).get("clean")
+
+    def sustained(d: dict[str, Any]) -> float | None:
+        s = d["sustained"]
+        return s["baud"] if s and s["state"] == "net" and not s["interrupted"] else None
+
+    def latency(d: dict[str, Any]) -> float | None:
+        return None if d["nominal"] is None else d["nominal"]["lat"].get("p50")
+
+    # (titol, valor, unitat, mes gran es millor, tolerancia relativa)
+    rows: list[tuple[str, Any, str, bool, float]] = [
+        ("Instal.lacio nominal neta", nominal_ok, "", True, 0.0),
+        ("Pausa minima neta", ramp("pausa"), "ms", False, 0.0),
+        ("Trama maxima neta", ramp("mida"), "B", True, 0.0),
+        ("Velocitat maxima neta", ramp("velocitat"), "bps", True, 0.05),
+        ("Velocitat sostinguda", sustained, "bps", True, 0.05),
+    ]
+    out += ["| Limit | Referencia | DUT | Estat |", "|---|---|---|---|"]
+    regressions = 0
+
+    def show(v: float | None, unit: str) -> str:
+        if not unit:
+            return "si" if v else "no"
+        return "cap" if v is None else f"{v:.0f} bps" if unit == "bps" else f"{v:g} {unit}"
+
+    for title, get, unit, higher, tol in rows:
+        b, d = get(base), get(dut)
+        if b is None and d is None:
+            state = "-"
+        elif b is None or d is None:
+            state = "**REGRESSIO**" if d is None else "millora"
+        else:
+            gain = (d - b) if higher else (b - d)
+            state = ("igual" if abs(gain) <= tol * abs(b)
+                     else "millora" if gain > 0 else "**REGRESSIO**")
+        regressions += state == "**REGRESSIO**"
+        out.append(f"| {title} | {show(b, unit)} | {show(d, unit)} | {state} |")
+
+    lb, ld = latency(base), latency(dut)
+    if lb is not None and ld is not None:
+        out += ["", f"- **Retard afegit** a la instal.lacio nominal (p50, anada i "
+                    f"tornada): **{ld - lb:+.3f} ms**"]
+    out += ["", f"- Limits que empitjoren respecte de la referencia: **{regressions}**", ""]
+    return "\n".join(out), regressions
+
+
 def compare_reports(base: dict[str, Any], dut: dict[str, Any],
                     base_name: str = "referencia",
                     dut_name: str = "DUT") -> tuple[str, int]:
@@ -206,6 +270,8 @@ def compare_reports(base: dict[str, Any], dut: dict[str, Any],
     if kb != kd:
         raise ValueError(f"no es poden comparar informes de tipus diferent "
                          f"({kb} vs {kd})")
+    if kb == "bus":
+        return compare_bus(base, dut, base_name, dut_name)
     if kb == "margin":
         return compare_margin(base, dut, base_name, dut_name)
     return compare_battery(base, dut, base_name, dut_name)

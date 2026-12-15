@@ -18,6 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .bus_stress import INSTALLS, Options
 from .catalog import TEST_ORDER, describe
 from .interfaces import (
     DEFAULT_INTERFACE,
@@ -26,7 +27,7 @@ from .interfaces import (
     interface_for_wires,
 )
 
-_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra")
+_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra", "bus")
 _LIVE = ("auto", "rich", "plain")
 _PROFILES = ("smoke", "standard", "soak", "endurance")
 
@@ -66,6 +67,9 @@ def preset_summary(name: str, entry: dict[str, Any]) -> str:
     """Una linia descriptiva d'un preset per al llistat del wizard."""
     parts = [entry.get("mode", "?"), str(entry.get("port", "?")),
              f"{entry.get('baud', 115200)}bps", str(entry.get("profile", "-"))]
+    if entry.get("mode") == "bus":
+        parts[2:] = [f"{len(entry.get('slave_ports', []))} mòduls",
+                     str(entry.get("install", "spc"))]
     if entry.get("label"):
         parts.append(str(entry["label"]))
     when = entry.get("_saved_at", "")
@@ -159,6 +163,19 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.margin_step = float(answers.get("margin_step", 0.25))
         ns.margin_max = float(answers.get("margin_max", 6.0))
         ns.margin_duration = float(answers.get("margin_duration", 2.0))
+    elif mode == "bus":
+        o = Options()
+        inst = INSTALLS[answers.get("install", "spc")]
+        ns.install = answers.get("install", "spc")
+        ns.slave_ports = list(answers["slave_ports"])
+        ns.baud = int(answers.get("baud") or inst.baud)
+        ns.parity = answers.get("parity") or inst.parity
+        ns.stopbits = float(answers.get("stopbits") or inst.stopbits)
+        ns.max_baud = int(answers.get("max_baud", o.max_baud))
+        ns.nominal = float(answers.get("nominal", o.nominal_s))
+        ns.duration = float(answers.get("duration", o.step_s))
+        ns.soak = float(answers.get("soak", o.soak_s))
+        ns.break_fer = float(answers.get("break_fer", o.break_fer))
     return mode, ns
 
 
@@ -241,6 +258,52 @@ def _ask_interface(console: Any) -> str:  # pragma: no cover - interactiu
         if raw in INTERFACES:
             return raw
         console.print("[red]no existeix[/]")
+
+
+def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
+    """Preguntes propies del mode bus."""
+    from rich.prompt import FloatPrompt, IntPrompt, Prompt
+
+    _explain(console,
+             "Quina instal.lacio imitem: baud, format i pauses de partida. Despres "
+             "es puja per sobre fins que peta.")
+    keys = list(INSTALLS)
+    for i, key in enumerate(keys, 1):
+        inst = INSTALLS[key]
+        console.print(f"  [cyan]{i}[/] [bold]{key}[/] — {inst.title}, {inst.baud} bps "
+                      f"8{inst.parity}{inst.stopbits:g}")
+    while True:
+        raw = Prompt.ask("Instal·lació (número o nom)", default="spc")
+        if raw.isdigit() and 1 <= int(raw) <= len(keys):
+            raw = keys[int(raw) - 1]
+        if raw in INSTALLS:
+            break
+        console.print("[red]no existeix[/]")
+    answers["install"] = raw
+
+    answers["port"] = _ask_port(console, "Port que fa de CENTRAL")
+    _explain(console,
+             "Un port per modul. Les adreces 1, 2, 3... les poso jo, en l'ordre en "
+             "que me'ls diguis.")
+    n = IntPrompt.ask("Quants mòduls (slaves) hi ha?", default=2)
+    answers["slave_ports"] = [_ask_port(console, f"Port del mòdul {i}")
+                              for i in range(1, n + 1)]
+
+    _explain(console,
+             "Fins on pujo la velocitat si abans no ha petat. Posa-hi el sostre dels "
+             "teus adaptadors.")
+    answers["max_baud"] = IntPrompt.ask("Velocitat màxima (bps)",
+                                        default=Options().max_baud)
+    _explain(console,
+             "Estona sostinguda al limit trobat, en MINUTS (1440 = 24 h). Com mes "
+             "llarga, mes fiable el resultat.")
+    answers["soak"] = 60 * FloatPrompt.ask("Minuts sostinguts al límit",
+                                           default=Options().soak_s / 60)
+    _explain(console,
+             "Surt al nom de l'informe. Ex: BUS_coure i BUS_fibra, per comparar-los "
+             "despres amb 'rs485-labtest compare'.")
+    answers["label"] = Prompt.ask("Etiqueta", default="")
+    answers["notes"] = Prompt.ask("Notes de l'operador", default="")
 
 
 def _ask_notify(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
@@ -332,9 +395,21 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
              "slave = nomes l'extrem que fa eco (per a l'altre PC).",
              "margin = troba EXACTAMENT quin desajust de baud aguanta el link.",
              "cobre-fibra = campanya: la bateria en coure, canvies als "
-             "mediaconverters, la mateixa en fibra, i ho compara sol.")
+             "mediaconverters, la mateixa en fibra, i ho compara sol.",
+             "bus = una central i N moduls al mateix bus: imita una instal.lacio "
+             "d'intrusio i l'empeny fins que peta.")
     answers["mode"] = Prompt.ask(
         "Mode", choices=list(_MODES), default="duo")
+
+    if answers["mode"] == "bus":
+        _ask_bus(console, answers)
+        _ask_notify(console, answers)
+        mode, ns = build_namespace(answers)
+        _print_summary(console, mode, ns)
+        _maybe_save(console, answers)
+        if not Confirm.ask("[bold]Llenço?[/]", default=True):
+            raise SystemExit("cancel·lat per l'usuari")
+        return mode, ns
 
     _explain(console,
              "El port de l'adaptador USB-RS485 que orquestra el test.",
@@ -492,6 +567,17 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                  f"[bold]baud central[/] {ns.baud}",
                  f"[bold]escombrat[/] pas {ns.step}% · màx ±{ns.max_offset}% "
                  f"· FER≤{ns.max_fer} · {ns.duration}s/punt"]
+        console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
+                            border_style="bright_cyan", title_align="left"))
+        return
+
+    if mode == "bus":
+        lines = [f"[bold]mode[/] bus · {INSTALLS[ns.install].title}",
+                 f"[bold]central[/] {ns.port}",
+                 *(f"[bold]mòdul {i}[/] {p}" for i, p in enumerate(ns.slave_ports, 1)),
+                 f"[bold]baud[/] {ns.baud} 8{ns.parity}{ns.stopbits:g} "
+                 f"→ pujant fins a {ns.max_baud}",
+                 f"[bold]sostingut[/] {ns.soak / 60:g} min"]
         console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
                             border_style="bright_cyan", title_align="left"))
         return

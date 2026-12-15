@@ -138,3 +138,58 @@ def test_duo_smoke_battery_passes_on_virtual_link(tmp_path):
     verdicts = {r["name"]: r["verdict"] for r in doc["results"]}
     assert all(v in ("PASS", "INFO") for v in verdicts.values()), verdicts
     assert "RESULTAT GLOBAL: PASS" in proc.stdout
+
+
+class PtyBus:
+    """Bus compartit: el que escriu un extrem el senten tots els altres."""
+
+    def __init__(self, n):
+        import pty
+        import tty
+        pairs = [pty.openpty() for _ in range(n)]
+        self.masters = [m for m, _ in pairs]
+        self.fds = [fd for pair in pairs for fd in pair]
+        for _, s in pairs:
+            tty.setraw(s)
+        self.ports = [os.ttyname(s) for _, s in pairs]
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._pump, daemon=True)
+        self._thread.start()
+
+    def _pump(self):
+        import select
+        while not self._stop.is_set():
+            ready, _, _ = select.select(self.masters, [], [], 0.05)
+            for src in ready:
+                data = os.read(src, 4096)
+                for dst in self.masters:
+                    if dst != src:
+                        os.write(dst, data)
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=1)
+        for fd in self.fds:
+            os.close(fd)
+
+
+def test_bus_mode_with_real_processes_on_a_shared_bus(tmp_path):
+    bus = PtyBus(4)                              # una central i tres moduls
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "rs485_labtest", "bus",
+             "--port", bus.ports[0], "--slave-ports", *bus.ports[1:],
+             "--install", "spc", "--nominal", "3", "--duration", "1", "--soak", "3",
+             "--max-baud", "921600", "--label", "ci_bus", "--seed", "3",
+             "--notify", "off", "--outdir", str(tmp_path)],
+            capture_output=True, text=True, timeout=300)
+    finally:
+        bus.close()
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    with open(glob.glob(str(tmp_path / "rs485bus_ci_bus_*.json"))[0],
+              encoding="utf-8") as f:
+        doc = json.load(f)
+    assert doc["nominal"]["state"] == "net"
+    assert all(n["tx"] > 0 for n in doc["nominal"]["nodes"].values())
+    assert doc["ramps"]["velocitat"]["broken"] is None
+    assert doc["lost"] == []

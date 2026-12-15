@@ -106,9 +106,12 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `margin` | escombra el desajust de baud i troba EXACTAMENT fins on aguanta el link |
 | `compare` | compara dues corrides (p.ex. cobre vs fibra) i marca les regressions |
 | `cobre-fibra` | campanya: bateria en coure, canvi als mediaconverters, la mateixa en fibra i comparació automàtica |
+| `bus` | una central i N mòduls al mateix bus: imita una instal·lació d'intrusió (SPC, Galaxy...) i l'empeny fins que peta |
 
 Per validar mediaconverters (cobre → fibra → comparar), segueix
 [docs/METODOLOGIA_MEDIACONVERTERS.md](docs/METODOLOGIA_MEDIACONVERTERS.md).
+Per provar un bus amb diversos equips alhora:
+[docs/BUS_MULTIPUNT.md](docs/BUS_MULTIPUNT.md).
 
 Cada test s'explica pel camí (què fa i per què) tant a la TUI com en mode pla.
 Pots triar un subconjunt amb `--tests` (per defecte, tots):

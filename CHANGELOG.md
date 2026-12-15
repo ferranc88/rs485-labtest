@@ -8,7 +8,18 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
 ### Added
+- **Mode `bus`** (multipunt; guia a `docs/BUS_MULTIPUNT.md`): una central i N
+  mòduls, un port per mòdul i adreces assignades per l'eina. Imita el trànsit
+  d'una instal·lació (`--install spc|galaxy|osdp|generic`) i després puja
+  ritme, mida i velocitat fins que el bus falla; hi afegeix difusió al 100 %,
+  xocs i una càrrega sostinguda al límit (`--soak`). Diu quin mòdul falla
+  primer i en quin sentit (petició o resposta). També al wizard, amb resum per
+  Telegram, i `compare` accepta els seus informes.
+- `slave --addr N`: fa de mòdul N del bus. Torna sol al baud de partida si es
+  queda sense sentir trames.
 - **Validació de mediaconverters** (metodologia a
   `docs/METODOLOGIA_MEDIACONVERTERS.md`: cobre → fibra → comparar):
   - **Control d'eco local** (`local_echo_check`), just després del `sanity`:
@@ -73,7 +84,17 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
   serialitza els intercanvis. El cablejat consta a l'informe i la CLI rebutja
   demanar tests d'un cablejat que no toca.
 
+### Changed
+- **El CRC es calcula en C** (`binascii.crc_hqx`; el valor és idèntic). En
+  Python pur costava uns 200 µs per trama de 250 B i a bauds alts limitava el
+  PC, no el link. **Les latències absolutes baixen**: no compareu latències
+  d'informes 0.3.0 amb 0.4.0. `compare` ho avisa.
+
 ### Fixed
+- **Corrides molt llargues (`duo`, `endurance`)**: el slave escrivia un log
+  cada 2000 ecos a un pipe que ningú llegia. En omplir-se (64 KB) el slave es
+  bloquejava i la bateria donava timeouts que no eren del link. Ara el
+  subprocés corre amb `--quiet`.
 - **Informes sempre en UTF-8**: `write_reports` no fixava la codificació, així
   que els fitxers sortien en la codificació per defecte de cada plataforma
   (cp1252 a Windows, UTF-8 a Linux) i no eren portables entre el PC del banc i

@@ -27,7 +27,7 @@ source .venv/bin/activate
 pip install -e .
 
 # Comprovar
-rs485-labtest --version                # ha de dir 0.3.0
+rs485-labtest --version                # ha de dir 0.4.0 o superior
 ```
 
 > Si `python3 -m venv` es queixa d'`ensurepip`: `sudo apt install python3-venv` i torna-hi.

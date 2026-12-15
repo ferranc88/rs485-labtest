@@ -5,6 +5,8 @@ Trama::
     A5 | tipus | seq(32b LE) | len(16b LE) | payload | CRC16-CCITT-FALSE (LE)
 
 Tipus: ``0x00`` DATA (eco), ``0x01`` CMD_BAUD (canvi de baud remot), ``0x02`` ACK.
+El mode ``bus`` (multipunt, vegeu ``bus.py``) hi afegeix ``0x03`` BUS_REQ
+(central -> moduls) i ``0x04`` BUS_RSP (modul -> central).
 
 El format es contractual: els informes generats amb l'script v2.0 han de
 seguir sent comparables amb els nous. No canvieu cap camp ni l'ordre de bytes.
@@ -12,22 +14,25 @@ seguir sent comparables amb els nous. No canvieu cap camp ni l'ordre de bytes.
 
 from __future__ import annotations
 
+import binascii
 import struct
 
 SOF = 0xA5
 T_DATA, T_CMD_BAUD, T_ACK = 0x00, 0x01, 0x02
+T_BUS_REQ, T_BUS_RSP = 0x03, 0x04
 HDR = struct.Struct("<BBIH")            # SOF, type, seq, len
 HDR_LEN = HDR.size
 MAX_PAYLOAD = 1024
 
 
 def crc16(data: bytes, crc: int = 0xFFFF) -> int:
-    """CRC-16/CCITT-FALSE."""
-    for b in data:
-        crc ^= b << 8
-        for _ in range(8):
-            crc = ((crc << 1) ^ 0x1021) & 0xFFFF if crc & 0x8000 else (crc << 1) & 0xFFFF
-    return crc
+    """CRC-16/CCITT-FALSE.
+
+    ``crc_hqx`` es el mateix polinomi (0x1021, sense reflexio) en C. En Python
+    pur costava ~200 us per trama de 250 B: a bauds alts el limit que es
+    mesurava era el del PC, no el del link.
+    """
+    return binascii.crc_hqx(data, crc)
 
 
 def build_frame(ftype: int, seq: int, payload: bytes = b"") -> bytes:
@@ -43,7 +48,8 @@ class FrameReader:
     de ser 0, i si no ho es, apunta directament a bias de failsafe insuficient.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, max_type: int = T_ACK) -> None:
+        self.max_type = max_type
         self.buf = bytearray()
         self.junk = 0
         self.crc_errors = 0
@@ -63,7 +69,7 @@ class FrameReader:
             if len(self.buf) < HDR_LEN:
                 break
             _, ftype, seq, length = HDR.unpack(bytes(self.buf[:HDR_LEN]))
-            if length > MAX_PAYLOAD or ftype > T_ACK:
+            if length > MAX_PAYLOAD or ftype > self.max_type:
                 self.junk += 1
                 del self.buf[:1]
                 continue

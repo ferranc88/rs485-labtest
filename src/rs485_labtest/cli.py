@@ -14,6 +14,15 @@ from typing import Any
 
 from . import __version__
 from .battery import lat_stats, run_battery, verdict
+from .bus import BusMaster, run_bus_slave
+from .bus_stress import (
+    INSTALLS,
+    BusStress,
+    Options,
+    exit_code,
+    summary_lines,
+    write_bus_report,
+)
 from .catalog import FULL_DUPLEX_ONLY, HALF_DUPLEX_ONLY, TEST_ORDER, unknown_tests
 from .engine import TestEngine
 from .interfaces import (
@@ -23,7 +32,7 @@ from .interfaces import (
     interface_for_wires,
 )
 from .slave import run_slave
-from .transport import BaudNotSupported, PortUnavailable, open_port
+from .transport import BaudNotSupported, PortUnavailable, available_ports, open_port
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     _common(ps)
     ps.add_argument("--turnaround-us", type=int, default=0,
                     help="retard artificial abans de l'eco")
+    ps.add_argument("--addr", type=int, default=None, metavar="N",
+                    help="fa de modul N d'un bus multipunt (mode bus) en lloc "
+                         "d'eco punt a punt")
 
     sub.add_parser("wizard", help="assistent interactiu: et pregunta i llança")
     sub.add_parser("notify-test", help="prova la config de notificacions Telegram")
@@ -175,6 +187,42 @@ def build_parser() -> argparse.ArgumentParser:
                      help="desajust maxim del marge, en %% (per defecte 6.0)")
     pcf.add_argument("--margin-duration", type=float, default=2.0,
                      help="segons de trafic per punt del marge (per defecte 2)")
+
+    o = Options()
+    pbus = sub.add_parser("bus",
+                          help="bus multipunt: una central i N moduls; simula una "
+                               "instal.lacio i l'empeny fins que peta")
+    pbus.add_argument("--port", required=True, help="port que fa de central")
+    pbus.add_argument("--slave-ports", nargs="+", required=True, metavar="PORT",
+                      help="un port per modul; les adreces 1, 2, 3... es posen soles "
+                           "en aquest ordre. 'auto' = la resta de ports detectats")
+    pbus.add_argument("--install", choices=list(INSTALLS), default="spc",
+                      help="instal.lacio a simular: " + "; ".join(
+                          f"{k} = {v.title} ({v.baud} bps)" for k, v in INSTALLS.items()))
+    pbus.add_argument("--baud", type=int, default=None,
+                      help="baud de partida (per defecte, el de la instal.lacio)")
+    pbus.add_argument("--parity", choices=["N", "E", "O"], default=None)
+    pbus.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=None)
+    pbus.add_argument("--max-baud", type=int, default=o.max_baud,
+                      help="fins on pujar la velocitat (per defecte %(default)s)")
+    pbus.add_argument("--nominal", type=float, default=o.nominal_s,
+                      help="segons de funcionament normal (per defecte %(default)s)")
+    pbus.add_argument("--duration", type=float, default=o.step_s,
+                      help="segons per esglao de cada pujada (per defecte %(default)s)")
+    pbus.add_argument("--soak", type=float, default=o.soak_s,
+                      help="segons sostinguts al limit (per defecte %(default)s; "
+                           "p.ex. 86400 = 24 h)")
+    pbus.add_argument("--max-fer", type=float, default=o.max_fer,
+                      help="FER tolerat per considerar net un esglao (0 = cap error)")
+    pbus.add_argument("--break-fer", type=float, default=o.break_fer,
+                      help="FER d'un modul a partir del qual es diu que peta "
+                           "(per defecte %(default)s)")
+    pbus.add_argument("--label", default="", help="identificador (p.ex. BUS_fibra)")
+    pbus.add_argument("--notes", default="", help="notes de l'operador per a l'informe")
+    pbus.add_argument("--outdir", default="results")
+    pbus.add_argument("--seed", type=int, default=None)
+    pbus.add_argument("--notify", choices=["auto", "telegram", "off"], default="auto",
+                      help="resum per Telegram en acabar")
     return ap
 
 
@@ -196,16 +244,21 @@ def _env_meta() -> dict[str, Any]:
 
 def _start_slave(args: argparse.Namespace) -> subprocess.Popen[bytes]:
     """Arrenca el slave com a subproces al mateix PC (mode duo/margin)."""
-    cmd = [sys.executable, "-m", "rs485_labtest", "slave",
+    # --quiet: ningu llegeix el stderr del slave mentre corre. Amb els logs
+    # d'INFO, en una corrida de moltes hores el pipe (64 KB) s'omplia i el slave
+    # es quedava bloquejat escrivint-hi: timeouts que no eren del link.
+    cmd = [sys.executable, "-m", "rs485_labtest", "--quiet", "slave",
            "--port", args.slave_port, "--baud", str(args.baud),
            "--parity", args.parity, "--stopbits", str(args.stopbits)]
-    log.info("[duo] arrencant slave a %s ...", args.slave_port)
+    if getattr(args, "addr", None) is not None:
+        cmd += ["--addr", str(args.addr)]
+    log.info("[slave] arrencant a %s ...", args.slave_port)
     slave = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                              stderr=subprocess.PIPE)
     time.sleep(1.0)
     if slave.poll() is not None:
         err = slave.stderr.read() if slave.stderr is not None else b""
-        sys.exit(f"[duo] el slave ha mort en arrencar:\n{err.decode(errors='replace').strip()}")
+        sys.exit(f"[slave] ha mort en arrencar:\n{err.decode(errors='replace').strip()}")
     return slave
 
 
@@ -215,7 +268,7 @@ def _stop_slave(slave: subprocess.Popen[bytes]) -> None:
         slave.wait(timeout=3)
     except subprocess.TimeoutExpired:
         slave.kill()
-    log.info("[duo] slave aturat")
+    log.info("[slave] aturat")
 
 
 def _run_duo(args: argparse.Namespace) -> None:
@@ -416,6 +469,86 @@ def _run_cobre_fibra(args: argparse.Namespace) -> None:
     sys.exit(1 if total else 0)
 
 
+def _bus_ports(master: str, wanted: list[str]) -> list[str]:
+    """Ports dels moduls, comprovant que cap es repeteix (ni es el de la central)."""
+    if wanted == ["auto"]:
+        wanted = [p for p in available_ports()
+                  if os.path.realpath(p) != os.path.realpath(master)]
+        if not wanted:
+            sys.exit("[bus] no hi ha cap altre port serie a part del de la central")
+    real = [os.path.realpath(p) for p in [master, *wanted]]
+    if len(set(real)) != len(real):
+        sys.exit("[bus] hi ha ports repetits: cada modul necessita el seu adaptador, "
+                 "diferent del de la central")
+    return wanted
+
+
+def _run_bus(args: argparse.Namespace) -> None:
+    """Una central i N moduls en aquest PC: simula, empeny i informa."""
+    import copy
+    import random
+
+    from .notify import build_notifier
+
+    inst = INSTALLS[args.install]
+    args.baud = args.baud or inst.baud
+    args.parity = args.parity or inst.parity
+    args.stopbits = args.stopbits or inst.stopbits
+    seed = random.randrange(2**31) if args.seed is None else args.seed
+    names = dict(enumerate(_bus_ports(args.port, args.slave_ports), 1))
+    fmt = f"8{args.parity}{args.stopbits:g}"
+
+    print(f"\n=== ESTRES DE BUS === {inst.title} · {args.baud} bps {fmt} · seed {seed}")
+    print(f"  central   {args.port}")
+    for a, p in names.items():
+        print(f"  modul {a:>2}  {p}")
+
+    slaves: dict[int, subprocess.Popen[bytes]] = {}
+    dead: list[int] = []
+    try:
+        for a, p in names.items():
+            s = copy.copy(args)
+            s.slave_port, s.addr = p, a
+            slaves[a] = _start_slave(s)
+        ser = open_port(args.port, args.baud, args.parity, args.stopbits)
+        try:
+            master = BusMaster(ser, list(names), seed=seed,
+                               char_bits=9 + (args.parity != "N") + args.stopbits)
+            opts = Options(nominal_s=args.nominal, step_s=args.duration,
+                           soak_s=args.soak, max_baud=args.max_baud,
+                           max_fer=args.max_fer, break_fer=args.break_fer)
+            doc = BusStress(master, names, inst, opts).run()
+        finally:
+            ser.close()
+        if not doc["aborted"]:
+            dead = [a for a, proc in slaves.items() if proc.poll() is not None]
+    finally:
+        for proc in slaves.values():
+            _stop_slave(proc)
+
+    meta = dict(kind="bus", script_version=__version__, timestamp_utc=_stamp(),
+                label=args.label or f"bus_{args.install}", install=args.install,
+                port=args.port, nodes={str(a): p for a, p in names.items()},
+                baud=args.baud, format=fmt, seed=seed, max_baud=args.max_baud,
+                nominal=args.nominal, duration=args.duration, soak=args.soak,
+                max_fer=args.max_fer, break_fer=args.break_fer,
+                operator_notes=args.notes, **_env_meta())
+    base = write_bus_report(doc, meta, inst, args.outdir)
+    lines = [ln.replace("**", "") for ln in summary_lines(doc, inst)]
+    if dead:
+        lines.append(f"El proces dels moduls {dead} ha mort: adaptador desconnectat?")
+    print("\n=== RESULTAT ===")
+    for ln in lines:
+        print(f"  {ln}")
+    print(f"\nInforme: {base}.md  (i .json)")
+
+    notifier = build_notifier(args)
+    if notifier is not None:
+        notifier.send("\n".join([f"🚌 rs485-labtest — {meta['label']}: estres de bus",
+                                 *lines, f"Informe: {os.path.basename(base)}.md"]))
+    sys.exit(1 if dead else exit_code(doc))
+
+
 def _resolve_interface(args: argparse.Namespace) -> None:
     """``--wires`` (alias antic) mana nomes si s'ha donat explicitament."""
     if getattr(args, "wires", None) is not None:
@@ -441,7 +574,13 @@ def _validate_tests(args: argparse.Namespace) -> None:
 
 
 def _dispatch(args: argparse.Namespace) -> None:
-    if args.mode == "slave":
+    if args.mode == "bus":
+        _run_bus(args)
+    elif args.mode == "slave" and getattr(args, "addr", None) is not None:
+        if not 1 <= args.addr <= 254:               # 255 es la difusio
+            sys.exit("[slave] --addr ha d'estar entre 1 i 254")
+        run_bus_slave(args.port, args.baud, args.addr, args.parity, args.stopbits)
+    elif args.mode == "slave":
         run_slave(args.port, args.baud, args.parity, args.stopbits,
                   turnaround_us=args.turnaround_us)
     elif args.mode == "battery":
