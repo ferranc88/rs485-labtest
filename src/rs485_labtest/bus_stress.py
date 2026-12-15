@@ -19,6 +19,7 @@ from typing import Any, Callable
 
 from .battery import lat_stats
 from .bus import OVERHEAD, BusMaster, NodeTally, Traffic
+from .bus_view import STAGES
 from .notify import human_duration
 
 NET, ERRORS, BROKEN, CEILING = "net", "errors", "peta", "sostre"
@@ -94,12 +95,16 @@ class Options:
 # ------------------------------------------------------------------ campanya
 class BusStress:
     def __init__(self, master: BusMaster, names: dict[int, str], install: Install,
-                 opts: Options, say: Callable[[str], None] = print) -> None:
+                 opts: Options, say: Callable[[str], None] = print,
+                 emit: Callable[..., None] | None = None) -> None:
         self.m = master
         self.names = names
         self.inst = install
         self.o = opts
         self.say = say
+        self.emit = emit or (lambda k, **msg: None)     # cap a la vista animada
+        if emit is not None:
+            master.on_progress = lambda p: self.emit("prog", **p)
         self.steps: list[dict[str, Any]] = []
         self.aborted = False
         self.lost: list[int] = []
@@ -128,7 +133,11 @@ class BusStress:
             rec.update(state=CEILING, nodes={})
             self.steps.append(rec)
             self.say(f"  {self._label(rec)}  SOSTRE: el nostre adaptador no hi arriba")
+            self.emit("done", stage=stage, value=value, unit=unit, state=CEILING,
+                      tx=0, fer=0.0)
             return rec
+        self.emit("step", stage=stage, value=value, unit=unit, baud=baud,
+                  gap_ms=gap_ms, duration_s=duration_s)
         self._stats = self._snapshot()
         self.m.go(baud)
         raw = self.m.run_traffic(traffic, gap_ms, turn_us, duration_s, on_tick=on_tick)
@@ -154,6 +163,8 @@ class BusStress:
             rec["state"] = ERRORS if worst > self.o.max_fer else NET
         self.steps.append(rec)
         self.say(self._line(rec))
+        self.emit("done", stage=stage, value=value, unit=unit, state=rec["state"],
+                  tx=tx, fer=rec["fer"])
         return rec
 
     def _node_record(self, addr: int, t: NodeTally,
@@ -194,6 +205,7 @@ class BusStress:
         """De facil a dificil. Para quan peta, quan hi ha sostre o si es perd un modul."""
         out: dict[str, Any] = dict(stage=stage, clean=None, first_error=None,
                                    broken=None, ceiling=None)
+        self.emit("ladder", values=values, unit={"pausa": "ms", "mida": "B"}.get(stage, "bps"))
         for v in values:
             state = run(v)["state"]
             if state == CEILING:
@@ -209,6 +221,11 @@ class BusStress:
             if self.lost:
                 break
         return out
+
+    def _stage(self, n: int, detail: str = "") -> None:
+        s = STAGES[n]
+        self.say(f"\n[{n}] {s.title}{detail}\n    {s.what}\n    Per què: {s.why}.")
+        self.emit("stage", n=n)
 
     def _stop(self) -> bool:
         return self.aborted or bool(self.lost)
@@ -227,7 +244,7 @@ class BusStress:
         o, inst, home = self.o, self.inst, self.m.home
         turn_us = int(inst.turn_ms * 1000)
 
-        self.say("\n[1] Hi son tots?")
+        self._stage(1)
         mute, _ = self.m.wait_all(3.0)
         for a, name in self.names.items():
             doc["presence"][a] = a not in mute
@@ -239,15 +256,14 @@ class BusStress:
             self.lost = mute
             return
 
-        self.say(f"\n[2] Instal.lacio simulada: {inst.title}, {len(self.names)} moduls "
-                 f"a {home} bps")
+        self._stage(2, f": {inst.title}, {len(self.names)} moduls a {home} bps")
         nominal = self.step("instal.lacio", home, "bps", install_traffic, inst.gap_ms,
                             turn_us, o.nominal_s)
         doc["nominal"] = nominal
         if self._stop() or nominal["state"] == BROKEN:
             return
 
-        self.say("\n[3] Traiem pauses (la central interroga cada cop mes seguit)")
+        self._stage(3)
         gaps = [inst.gap_ms] + [float(g) for g in GAP_LADDER if g < inst.gap_ms]
         gap_ramp = self.ramp("pausa", gaps, lambda g: self.step(
             "pausa", g, "ms", install_traffic, g, min(turn_us, int(g * 1000)), o.step_s))
@@ -257,7 +273,7 @@ class BusStress:
         gap = gap_ramp["clean"] if gap_ramp["clean"] is not None else inst.gap_ms
         turn = min(turn_us, int(gap * 1000))
 
-        self.say(f"\n[4] Trames mes grans (pausa {gap:g} ms)")
+        self._stage(4, f" (pausa {gap:g} ms)")
         size_ramp = self.ramp("mida", list(SIZE_LADDER), lambda s: self.step(
             "mida", s, "B", lambda k: (int(s), int(s)), gap, turn, o.step_s))
         doc["ramps"]["mida"] = size_ramp
@@ -265,12 +281,12 @@ class BusStress:
             return
         big = int(min(250, size_ramp["clean"] or SIZE_LADDER[0]))
 
-        self.say("\n[5] Bus al 100%: la central parla sense parar")
+        self._stage(5)
         doc["flood"].append(self._flood(home))
         if self._stop():
             return
         if len(self.names) > 1:
-            self.say("\n[6] Xocs: tots els moduls contesten alhora")
+            self._stage(6)
             doc["clash"] = self._clash()
             if self._stop():
                 return
@@ -281,7 +297,7 @@ class BusStress:
         def at_baud(b: float) -> dict[str, Any]:
             return self.step("velocitat", b, "bps", mix, gap, turn, o.step_s, baud=int(b))
 
-        self.say(f"\n[7] Pugem la velocitat per sobre dels {home} bps")
+        self._stage(7, f", per sobre dels {home} bps")
         bauds = [float(home)] + [float(b) for b in BAUD_LADDER if home < b <= o.max_baud]
         baud_ramp = self.ramp("velocitat", bauds, at_baud)
         doc["ramps"]["velocitat"] = baud_ramp
@@ -293,7 +309,7 @@ class BusStress:
         self._sustain(doc, mix, gap, turn)
         if self._stop():
             return
-        self.say("\n[9] Despres de tot, encara hi son?")
+        self._stage(9)
         self.lost, took = self.m.wait_all(5.0)
         self.say("  " + (f"NO contesten: {self.lost}" if self.lost
                          else f"si, tots contesten ({took:.1f} s)"))
@@ -325,8 +341,7 @@ class BusStress:
         candidates = sorted({s["value"] for s in self.steps
                              if s["stage"] == "velocitat" and s["state"] == NET
                              and s["value"] <= clean}, reverse=True)
-        self.say(f"\n[8] Sostingut al limit, {human_duration(self.o.soak_s)} "
-                 f"(si falla, baixem un esglao)")
+        self._stage(8, f", {human_duration(self.o.soak_s)} (si falla, baixem un esglao)")
 
         def tick(tally: dict[int, NodeTally], elapsed: float) -> None:
             tx = sum(t.tx for t in tally.values())
@@ -347,6 +362,8 @@ class BusStress:
     # ---- cops
     def _flood(self, baud: int) -> dict[str, Any]:
         """Anada sola: sense resposta no hi ha torn, nomes capacitat del cami."""
+        self.emit("step", stage="difusio", value=baud, unit="bps", baud=baud, gap_ms=0,
+                  duration_s=self.o.step_s, anim="flood")
         self._stats = self._snapshot()
         self.m.go(baud)
         sent = self.m.flood(self.o.flood_size, self.o.step_s)
@@ -359,14 +376,19 @@ class BusStress:
             got = self._delta(after, a, "sink_rx")
             loss[a] = None if got is None or not sent else max(0.0, 1 - got / sent)
         self.say(f"  difusio {baud} bps: {sent} trames; perdudes: {_loss_text(loss)}")
+        self.emit("prog", elapsed=self.o.step_s, rate=sent / self.o.step_s,
+                  loss={str(a): v for a, v in loss.items() if v is not None})
+        self.emit("info", text=f"difusio {baud} bps, perdudes: {_loss_text(loss)}")
         return dict(baud=baud, sent=sent, loss=loss)
 
     def _clash(self) -> dict[str, Any]:
         self.m.clash(self.o.clash_rounds, 16)
         self.lost, took = self.m.wait_all(5.0)
-        self.say(f"  {self.o.clash_rounds} xocs: "
-                 + (f"NO es recuperen els moduls {self.lost}" if self.lost
-                    else f"tots recuperats en {took:.2f} s"))
+        text = (f"{self.o.clash_rounds} xocs: "
+                + (f"NO es recuperen els moduls {self.lost}" if self.lost
+                   else f"tots recuperats en {took:.2f} s"))
+        self.say("  " + text)
+        self.emit("info", text=text)
         return dict(rounds=self.o.clash_rounds, recovery_s=took, mute=self.lost)
 
 

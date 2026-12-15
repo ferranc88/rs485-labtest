@@ -113,6 +113,8 @@ Per validar mediaconverters (cobre → fibra → comparar), segueix
 Per provar un bus amb diversos equips alhora:
 [docs/BUS_MULTIPUNT.md](docs/BUS_MULTIPUNT.md).
 
+![Vista animada del mode bus](docs/img/live_bus.svg)
+
 Cada test s'explica pel camí (què fa i per què) tant a la TUI com en mode pla.
 Pots triar un subconjunt amb `--tests` (per defecte, tots):
 

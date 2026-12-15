@@ -82,6 +82,20 @@ fes-ho servir només si no hi ha res més connectat.
 Si el bus queda mut a una velocitat, els mòduls tornen sols a la de partida al
 cap de 2 s: no cal tocar res.
 
+## La pantalla
+
+En un terminal es veu una animació del bus: un sol cable amb tots els mòduls
+penjant. La pregunta de la central passa per davant de tots i només contesta el que
+en té l'adreça. Es veu quina fase corre, què fa i per què, i l'escala de valors provats amb el resultat de
+cadascun. El dibuix va alentit (un bus a 307 kbps fa centenars de preguntes per
+segon), però **els números són els reals**.
+
+Es dibuixa en un procés a part: la central només li envia missatges i no s'espera
+mai, així que no altera les mesures. En acabar, el registre complet queda escrit
+al terminal. Amb `--live plain` surt línia a línia, com abans.
+
+Per veure-la sense maquinari: `python scripts/demo_bus_view.py`.
+
 ## Com llegir el resultat
 
 - **net / errors / peta**: cap error; se'n perd alguna; algun mòdul en perd més

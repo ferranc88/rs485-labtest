@@ -8,6 +8,11 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+### Added
+- **Vista animada del mode `bus`** (`--live auto|rich|plain`): dibuixa qui parla
+  i cap on, quina fase corre, què fa i per què. Corre en un procés a part per no
+  alterar les mesures. Demo sense maquinari: `scripts/demo_bus_view.py`.
+
 ## [0.4.0] - 2026-12-15
 
 ### Added

@@ -41,6 +41,7 @@ STAT_KEYS = ("poll_rx", "sink_rx", "crc_err", "junk", "baud_fail", "reverts")
 
 OVERHEAD = HDR_LEN + ADDR.size + 2      # bytes de trama a part del cos
 IDLE_FLUSH_S = 0.05                     # silenci que dona per morta una trama a mitges
+PROGRESS_S = 0.2                        # cada quan s'informa la vista animada
 LAT_SAMPLES = 5000                      # mostra de latencies per modul (corrides llargues)
 
 
@@ -200,6 +201,7 @@ class BusMaster:
         self.revert_s = revert_s
         self.seq = 0
         self.line = dict(junk=0, crc_err=0, late=0, local_echo=0)
+        self.on_progress: Callable[[dict[str, Any]], None] | None = None
 
     # ---- primitives
     def _send(self, addr: int, op: int, body: bytes) -> int:
@@ -324,7 +326,7 @@ class BusMaster:
         line0 = dict(self.line)
         wire = n = fails_in_a_row = 0
         interrupted = cut = False
-        t0 = last_tick = time.monotonic()
+        t0 = last_tick = last_progress = time.monotonic()
         try:
             while True:
                 now = time.monotonic()
@@ -333,6 +335,11 @@ class BusMaster:
                 if on_tick is not None and now - last_tick >= tick_s:
                     last_tick = now
                     on_tick(tally, now - t0)
+                if self.on_progress is not None and now - last_progress >= PROGRESS_S:
+                    last_progress = now
+                    self.on_progress(dict(
+                        elapsed=now - t0, rate=n / (now - t0),
+                        nodes={str(a): (v.tx, v.ok) for a, v in tally.items()}))
                 turn, i = divmod(n, len(self.nodes))
                 addr = self.nodes[i]
                 # volta + posicio: aixi tots els moduls passen per totes les
@@ -364,14 +371,18 @@ class BusMaster:
     def flood(self, size: int, duration_s: float) -> int:
         """Difusio seguida, sense respirar: el bus al 100%. Retorna trames enviades."""
         sent = 0
-        t_end = time.monotonic() + duration_s
+        t0 = last_progress = now = time.monotonic()
         body = self.rng.randbytes(size)
-        while time.monotonic() < t_end:
+        while now - t0 < duration_s:
             try:
                 self._send(BROADCAST, OP_SINK, body)
                 sent += 1
             except WriteTimeout:
                 self.ser.reset_output_buffer()
+            now = time.monotonic()
+            if self.on_progress is not None and now - last_progress >= PROGRESS_S:
+                last_progress = now
+                self.on_progress(dict(elapsed=now - t0, rate=sent / (now - t0)))
         self.ser.flush()
         return sent
 

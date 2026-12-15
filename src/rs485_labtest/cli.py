@@ -23,6 +23,7 @@ from .bus_stress import (
     summary_lines,
     write_bus_report,
 )
+from .bus_view import make_view
 from .catalog import FULL_DUPLEX_ONLY, HALF_DUPLEX_ONLY, TEST_ORDER, unknown_tests
 from .engine import TestEngine
 from .interfaces import (
@@ -217,6 +218,9 @@ def build_parser() -> argparse.ArgumentParser:
     pbus.add_argument("--break-fer", type=float, default=o.break_fer,
                       help="FER d'un modul a partir del qual es diu que peta "
                            "(per defecte %(default)s)")
+    pbus.add_argument("--live", choices=["auto", "rich", "plain"], default="auto",
+                      help="rich = animacio del que passa al bus; plain = linia a "
+                           "linia; auto = animacio si hi ha terminal")
     pbus.add_argument("--label", default="", help="identificador (p.ex. BUS_fibra)")
     pbus.add_argument("--notes", default="", help="notes de l'operador per a l'informe")
     pbus.add_argument("--outdir", default="results")
@@ -517,7 +521,18 @@ def _run_bus(args: argparse.Namespace) -> None:
             opts = Options(nominal_s=args.nominal, step_s=args.duration,
                            soak_s=args.soak, max_baud=args.max_baud,
                            max_fer=args.max_fer, break_fer=args.break_fer)
-            doc = BusStress(master, names, inst, opts).run()
+            view = make_view("plain" if args.quiet else args.live)
+            if view is None:
+                doc = BusStress(master, names, inst, opts).run()
+            else:
+                view.emit("start", title=f"{inst.title} · {args.baud} bps {fmt}",
+                          label=args.label, baud=args.baud,
+                          nodes={str(a): p for a, p in names.items()})
+                try:
+                    doc = BusStress(master, names, inst, opts, say=view.say,
+                                    emit=view.emit).run()
+                finally:
+                    view.close()
         finally:
             ser.close()
         if not doc["aborted"]:

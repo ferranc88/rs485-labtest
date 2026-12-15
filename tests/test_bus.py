@@ -105,7 +105,7 @@ def test_slave_drops_a_truncated_frame_instead_of_answering_late():
     m = _master(bus, 1)
     bus.ports[1].rx += build_frame(T_BUS_REQ, 7, b"\x01\x00" + bytes(200))[:40]
     bus.slaves[1].step()
-    time.sleep(0.06)
+    time.sleep(0.1)
     bus.slaves[1].step()                            # silenci: la trama a mitges cau
     assert not bus.slaves[1].reader.buf
     assert m.poll(1, 4, 8, 0)[0] == "ok"
