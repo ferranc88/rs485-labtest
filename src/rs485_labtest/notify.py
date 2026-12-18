@@ -17,6 +17,12 @@ Per notificar diverses persones, posa'n els chat_id separats per coma:
 
 Cadascu ha d'haver iniciat el bot (Start) abans de poder rebre res. El token
 el dona @BotFather; els chat_id es descobreixen amb ``notify-test``.
+
+Alternativa recomanada: ``rs485-labtest notify-setup`` ho demana (el token no
+es mostra) i ho desa a ``~/.config/rs485-labtest/telegram.env``, nomes llegible
+per l'usuari. Aixi funciona igual des d'un terminal, per SSH o dins de tmux:
+el ``~/.bashrc`` no es llegeix en shells no interactius. Si hi ha variables
+d'entorn, manen sobre el fitxer.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from pathlib import Path
 from typing import Any
 from urllib import parse as urlparse
 from urllib import request as urlrequest
@@ -35,6 +42,40 @@ log = logging.getLogger(__name__)
 ENV_TOKEN = "RS485_TELEGRAM_TOKEN"
 ENV_CHAT = "RS485_TELEGRAM_CHAT_ID"
 _API = "https://api.telegram.org/bot{token}/{method}"
+CONFIG_PATH = Path.home() / ".config" / "rs485-labtest" / "telegram.env"
+
+
+def load_config(path: Path | str | None = None) -> dict[str, str]:
+    """Llegeix ``CLAU=valor`` per linia; fitxer absent o il.legible = res."""
+    try:
+        text = Path(path if path is not None else CONFIG_PATH).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        key = key.strip().removeprefix("export ").strip()    # linies copiades d'un .bashrc
+        if sep and key in (ENV_TOKEN, ENV_CHAT):
+            out[key] = value.strip().strip('"').strip("'")
+    return out
+
+
+def save_config(token: str, chat: str, path: Path | str | None = None) -> Path:
+    """Desa token i chat_id en un fitxer que nomes pot llegir l'usuari."""
+    p = Path(path if path is not None else CONFIG_PATH)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(f"{ENV_TOKEN}={token}\n{ENV_CHAT}={chat}\n")
+    os.chmod(p, 0o600)                 # per si ja existia amb mes permisos
+    return p
+
+
+def settings() -> dict[str, str]:
+    """Token i chat_id vigents: el fitxer, i a sobre les variables d'entorn."""
+    out = load_config()
+    out.update({k: os.environ[k] for k in (ENV_TOKEN, ENV_CHAT) if os.environ.get(k)})
+    return out
 
 
 def parse_chat_ids(raw: str) -> list[str]:
@@ -133,7 +174,7 @@ class TelegramNotifier:
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> TelegramNotifier | None:
-        e = env if env is not None else os.environ
+        e = env if env is not None else settings()
         token, chat = e.get(ENV_TOKEN), e.get(ENV_CHAT)
         if token and chat and parse_chat_ids(chat):
             return cls(token, chat)
@@ -194,6 +235,6 @@ def build_notifier(args: Any) -> TelegramNotifier | None:
         return None
     notifier = TelegramNotifier.from_env()
     if notifier is None and mode == "telegram":
-        log.warning("[telegram] --notify telegram pero falten %s / %s; "
-                    "notificacions desactivades", ENV_TOKEN, ENV_CHAT)
+        log.warning("[telegram] --notify telegram pero no esta configurat "
+                    "(rs485-labtest notify-setup); notificacions desactivades")
     return notifier

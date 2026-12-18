@@ -82,6 +82,28 @@ fes-ho servir només si no hi ha res més connectat.
 Si el bus queda mut a una velocitat, els mòduls tornen sols a la de partida al
 cap de 2 s: no cal tocar res.
 
+## Sense final, amb informes per Telegram
+
+```bash
+rs485-labtest bus --port ... --slave-ports ... --install spc --loop --label BUS_fibra
+```
+
+En acabar la fase 9 torna a començar, volta rere volta, fins que l'aturis amb
+Ctrl-C (`--laps N` en fa N i para). Cada volta torna a buscar els límits, així
+es veu si es mouen amb les hores (temperatura, alimentació).
+
+- **Avís immediat** quan una volta falla (un mòdul no contesta, no es recupera o
+  hi ha errors a la instal·lació normal) i quan el bus es recupera.
+- **Informe cada hora** (`--report-min 60`): voltes fetes, interrogacions
+  perdudes per mòdul i entre quines velocitats ha quedat el límit. S'envia en
+  acabar la volta en curs, mai a mitja mesura.
+- **Fitxers:** `*_voltes.jsonl` (una línia per volta), l'informe complet de la
+  primera volta i de les que fallen, i `*_resum.md` en aturar.
+
+Cal tenir el Telegram configurat (`rs485-labtest notify-setup`); si no, els
+informes només queden al terminal. Per a corrides de dies, llança-ho dins de
+`tmux` i desactiva la suspensió automàtica del PC.
+
 ## La pantalla
 
 En un terminal es veu una animació del bus: un sol cable amb tots els mòduls

@@ -10,11 +10,12 @@ import os
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 from . import __version__
 from .battery import lat_stats, run_battery, verdict
 from .bus import BusMaster, run_bus_slave
+from .bus_loop import MAX_FAILED_REPORTS, LoopStats, run_loop
 from .bus_stress import (
     INSTALLS,
     BusStress,
@@ -127,6 +128,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("wizard", help="assistent interactiu: et pregunta i llança")
     sub.add_parser("notify-test", help="prova la config de notificacions Telegram")
+    sub.add_parser("notify-setup",
+                   help="configura Telegram en aquest equip (demana el token sense "
+                        "mostrar-lo i el desa nomes per al teu usuari)")
 
     pb = sub.add_parser("battery", help="bateria automatitzada (master)")
     _common(pb)
@@ -213,6 +217,14 @@ def build_parser() -> argparse.ArgumentParser:
     pbus.add_argument("--soak", type=float, default=o.soak_s,
                       help="segons sostinguts al limit (per defecte %(default)s; "
                            "p.ex. 86400 = 24 h)")
+    pbus.add_argument("--loop", action="store_true",
+                      help="sense final: repeteix la campanya sencera fins que "
+                           "l'aturis amb Ctrl-C, amb informes periodics per Telegram")
+    pbus.add_argument("--laps", type=int, default=1, metavar="N",
+                      help="repeteix la campanya N vegades i para (per defecte 1)")
+    pbus.add_argument("--report-min", type=float, default=60.0, metavar="MIN",
+                      help="amb --loop/--laps: informe cada tants minuts "
+                           "(per defecte %(default)s)")
     pbus.add_argument("--max-fer", type=float, default=o.max_fer,
                       help="FER tolerat per considerar net un esglao (0 = cap error)")
     pbus.add_argument("--break-fer", type=float, default=o.break_fer,
@@ -501,12 +513,36 @@ def _run_bus(args: argparse.Namespace) -> None:
     seed = random.randrange(2**31) if args.seed is None else args.seed
     names = dict(enumerate(_bus_ports(args.port, args.slave_ports), 1))
     fmt = f"8{args.parity}{args.stopbits:g}"
+    label = args.label or f"bus_{args.install}"
+    max_laps = None if getattr(args, "loop", False) else max(1, getattr(args, "laps", 1))
+    looping = max_laps != 1
+    notifier = build_notifier(args)
+
+    def meta_for(lap_label: str) -> dict[str, Any]:
+        return dict(kind="bus", script_version=__version__, timestamp_utc=_stamp(),
+                    label=lap_label, install=args.install, port=args.port,
+                    nodes={str(a): p for a, p in names.items()},
+                    baud=args.baud, format=fmt, seed=seed, max_baud=args.max_baud,
+                    nominal=args.nominal, duration=args.duration, soak=args.soak,
+                    max_fer=args.max_fer, break_fer=args.break_fer,
+                    operator_notes=args.notes, **_env_meta())
 
     print(f"\n=== ESTRES DE BUS === {inst.title} · {args.baud} bps {fmt} · seed {seed}")
     print(f"  central   {args.port}")
     for a, p in names.items():
         print(f"  modul {a:>2}  {p}")
+    if looping:
+        print("  voltes    " + ("sense final (Ctrl-C per aturar)" if max_laps is None
+                               else str(max_laps))
+              + f" · informe cada {args.report_min:g} min")
+        if notifier is None:
+            print("  AVIS: Telegram no esta configurat; els informes nomes quedaran "
+                  "en aquest terminal i als fitxers (rs485-labtest notify-setup)")
 
+    os.makedirs(args.outdir, exist_ok=True)
+    laps_path = os.path.join(args.outdir, f"rs485bus_{label}_{_stamp()}_voltes.jsonl")
+    stats = LoopStats(label, inst.title, names)
+    doc: dict[str, Any] | None = None
     slaves: dict[int, subprocess.Popen[bytes]] = {}
     dead: list[int] = []
     try:
@@ -522,33 +558,82 @@ def _run_bus(args: argparse.Namespace) -> None:
                            soak_s=args.soak, max_baud=args.max_baud,
                            max_fer=args.max_fer, break_fer=args.break_fer)
             view = make_view("plain" if args.quiet else args.live)
-            if view is None:
-                doc = BusStress(master, names, inst, opts).run()
-            else:
+            say: Callable[[str], None] = print if view is None else view.say
+            emit = None if view is None else view.emit
+            if view is not None:
                 view.emit("start", title=f"{inst.title} · {args.baud} bps {fmt}",
-                          label=args.label, baud=args.baud,
+                          label=label, baud=args.baud,
                           nodes={str(a): p for a, p in names.items()})
-                try:
-                    doc = BusStress(master, names, inst, opts, say=view.say,
-                                    emit=view.emit).run()
-                finally:
+
+            def run_lap(n: int) -> dict[str, Any]:
+                nonlocal doc
+                if looping:
+                    say(f"\n========== VOLTA {n} ==========")
+                    if emit is not None:
+                        emit("lap", n=n)
+                doc = BusStress(master, names, inst, opts, say=say, emit=emit).run()
+                return doc
+
+            def save_lap(summary: dict[str, Any], lap_doc: dict[str, Any]) -> None:
+                with open(laps_path, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(summary) + "\n")
+                # informe complet de la primera volta i de les que fallen
+                if summary["lap"] == 1 or (not summary["ok"]
+                                           and stats.failed <= MAX_FAILED_REPORTS):
+                    write_bus_report(lap_doc, meta_for(f"{label}_volta{summary['lap']}"),
+                                     inst, args.outdir)
+
+            def send(text: str) -> None:
+                say(text)
+                if emit is not None:
+                    emit("info", text=text.splitlines()[0])
+                if notifier is not None:
+                    notifier.send(text)
+
+            try:
+                if not looping:
+                    run_lap(1)
+                else:
+                    if notifier is not None:
+                        notifier.send(
+                            f"🚀 rs485-labtest — {label}: estres de bus a voltes, "
+                            f"{inst.title} amb {len(names)} moduls. "
+                            f"Informe cada {args.report_min:g} min.")
+                    try:
+                        run_loop(run_lap, stats, report_s=args.report_min * 60,
+                                 send=send, say=say, save_lap=save_lap,
+                                 max_laps=max_laps)
+                    except Exception as exc:
+                        send(f"💥 rs485-labtest — {label}: aturat per un error a la "
+                             f"volta {stats.laps + 1}: {exc}")
+                        raise
+            finally:
+                if view is not None:
                     view.close()
         finally:
             ser.close()
-        if not doc["aborted"]:
+        if doc is not None and not doc["aborted"]:
             dead = [a for a, proc in slaves.items() if proc.poll() is not None]
     finally:
         for proc in slaves.values():
             _stop_slave(proc)
+    assert doc is not None
 
-    meta = dict(kind="bus", script_version=__version__, timestamp_utc=_stamp(),
-                label=args.label or f"bus_{args.install}", install=args.install,
-                port=args.port, nodes={str(a): p for a, p in names.items()},
-                baud=args.baud, format=fmt, seed=seed, max_baud=args.max_baud,
-                nominal=args.nominal, duration=args.duration, soak=args.soak,
-                max_fer=args.max_fer, break_fer=args.break_fer,
-                operator_notes=args.notes, **_env_meta())
-    base = write_bus_report(doc, meta, inst, args.outdir)
+    if looping:
+        text = stats.report(final=True)
+        if dead:
+            text += f"\nEl proces dels moduls {dead} ha mort: adaptador desconnectat?"
+        base = laps_path[:-len("_voltes.jsonl")]
+        with open(base + "_resum.md", "w", encoding="utf-8") as f:
+            f.write(f"# Estres de bus a voltes: {label}\n\n```\n{text}\n```\n")
+        print("\n=== RESULTAT ===")
+        print(text)
+        print(f"\nVoltes: {laps_path}\nResum:  {base}_resum.md")
+        if notifier is not None:
+            notifier.send(text)
+        sys.exit(1 if stats.failed or dead else 0)
+
+    base = write_bus_report(doc, meta_for(label), inst, args.outdir)
     lines = [ln.replace("**", "") for ln in summary_lines(doc, inst)]
     if dead:
         lines.append(f"El proces dels moduls {dead} ha mort: adaptador desconnectat?")
@@ -556,10 +641,8 @@ def _run_bus(args: argparse.Namespace) -> None:
     for ln in lines:
         print(f"  {ln}")
     print(f"\nInforme: {base}.md  (i .json)")
-
-    notifier = build_notifier(args)
     if notifier is not None:
-        notifier.send("\n".join([f"🚌 rs485-labtest — {meta['label']}: estres de bus",
+        notifier.send("\n".join([f"🚌 rs485-labtest — {label}: estres de bus",
                                  *lines, f"Informe: {os.path.basename(base)}.md"]))
     sys.exit(1 if dead else exit_code(doc))
 
@@ -631,14 +714,20 @@ def _dispatch(args: argparse.Namespace) -> None:
 
 def _notify_test() -> None:
     """Envia un missatge de prova; si falta el chat_id, ajuda a trobar-lo."""
-    import os
 
-    from .notify import ENV_CHAT, ENV_TOKEN, TelegramNotifier, discover_chat_ids
+    from .notify import (
+        ENV_CHAT,
+        ENV_TOKEN,
+        TelegramNotifier,
+        discover_chat_ids,
+        settings,
+    )
 
-    token = os.environ.get(ENV_TOKEN)
-    chat = os.environ.get(ENV_CHAT)
+    token = settings().get(ENV_TOKEN)
+    chat = settings().get(ENV_CHAT)
     if not token:
-        sys.exit(f"falta {ENV_TOKEN} (te'l dona @BotFather a Telegram)")
+        sys.exit("Telegram no esta configurat en aquest equip per a aquest usuari.\n"
+                 "  Configura'l amb:  rs485-labtest notify-setup")
     if not chat:
         print(f"falta {ENV_CHAT}. Buscant chats que hagin escrit al bot…")
         ids = discover_chat_ids(token)
@@ -666,6 +755,49 @@ def _notify_test() -> None:
                  "premut Start al bot i que el seu chat_id sigui correcte.")
 
 
+def _notify_setup() -> None:
+    """Demana token i chat_id, ho prova i ho desa per a aquest usuari."""
+    import getpass
+
+    from .notify import (
+        ENV_CHAT,
+        ENV_TOKEN,
+        TelegramNotifier,
+        discover_chat_ids,
+        save_config,
+        settings,
+    )
+
+    current = settings()
+    print("Configuracio de Telegram per a aquest usuari.\n"
+          "El token te'l dona @BotFather (/mybots -> el teu bot -> API Token).\n"
+          "Mentre l'enganxes no es veu res: es normal.")
+    keep = " (Enter = conservar l'actual)" if current.get(ENV_TOKEN) else ""
+    token = getpass.getpass(f"Token del bot{keep}: ").strip() or current.get(ENV_TOKEN, "")
+    if not token:
+        sys.exit("Cal un token. No s'ha desat res.")
+
+    found = discover_chat_ids(token)
+    for cid, name in found:
+        print(f"  chat_id={cid}  ({name})")
+    default = current.get(ENV_CHAT) or ",".join(cid for cid, _ in found)
+    if not found and not default:
+        print("No he trobat cap xat: obre el bot al Telegram, prem Start i escriu-li "
+              "qualsevol cosa.")
+    chat = input("chat_id a avisar (diversos separats per coma)"
+                 + (f" [{default}]" if default else "") + ": ").strip() or default
+    if not chat:
+        sys.exit("Cal almenys un chat_id. No s'ha desat res.")
+
+    if not TelegramNotifier(token, chat).send(
+            "🔔 rs485-labtest: Telegram configurat en aquest equip."):
+        sys.exit("No s'ha pogut enviar el missatge de prova: revisa el token i que "
+                 "cada destinatari hagi premut Start al bot. No s'ha desat res.")
+    path = save_config(token, chat)
+    print(f"Missatge de prova enviat. Desat a {path} (nomes el pot llegir el teu "
+          f"usuari).")
+
+
 def main(argv: list[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
 
@@ -678,6 +810,9 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.mode == "notify-test":
         _notify_test()
+        return
+    if args.mode == "notify-setup":
+        _notify_setup()
         return
 
     if args.mode == "wizard":

@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Any, Callable
@@ -90,6 +91,7 @@ class ViewState:
         self.head: dict[str, Any] = dict(title="", label="", fmt="", baud=0, nodes={})
         self.t_start = time.monotonic()
         self.stage = 0
+        self.lap = 0
         self.done_stages: set[int] = set()
         self.ladder: list[tuple[float, str]] = []
         self.marks: dict[float, str] = {}
@@ -107,8 +109,12 @@ class ViewState:
         kind = msg.get("k")
         if kind == "start":
             self.head = msg
+        elif kind == "lap":
+            self.lap = msg["n"]
         elif kind == "stage":
-            if self.stage:
+            if msg["n"] <= self.stage:
+                self.done_stages = set()                    # comenca una altra volta
+            elif self.stage:
                 self.done_stages.add(self.stage)
             self.stage = msg["n"]
             self.ladder, self.marks, self.step, self.prog = [], {}, {}, {}
@@ -129,6 +135,7 @@ class ViewState:
                 f"[{_DIM}]{msg['tx']} preguntes, {100 * msg['fer']:.3f}% perdudes[/]")
         elif kind == "info":
             self.history.append(f"[{_DIM}]·[/] {msg['text']}")
+        del self.history[:-50]                              # corrides de dies
 
 
 # ------------------------------------------------------------------ dibuix
@@ -362,7 +369,9 @@ def render(st: ViewState, t: float, width: int = 100, height: int = 40) -> Any:
             chips.append(f"[{_DIM}]{k} {each.short}[/]")
     parts: list[Any] = [Panel(
         f"[bold]ESTRÈS DE BUS[/]  {h['title']}  [{_DIM}]{h.get('label', '')}[/]   "
-        f"[{_DIM}]temps[/] {elapsed // 60}:{elapsed % 60:02d}\n" + "  ".join(chips),
+        + (f"[bold]volta {st.lap}[/]   " if st.lap else "") +
+        f"[{_DIM}]temps[/] {elapsed // 3600}:{elapsed // 60 % 60:02d}:{elapsed % 60:02d}\n"
+        + "  ".join(chips),
         box=box.HEAVY, border_style="bright_blue", padding=(0, 1))]
 
     s = STAGES.get(st.stage)
@@ -467,7 +476,8 @@ class LiveView:
     """
 
     def __init__(self, cmd: list[str] | None = None) -> None:
-        self._held: list[str] = []
+        # corrides de dies: en tancar nomes queda escrit el tram final
+        self._held: deque[str] = deque(maxlen=500)
         self._alive = True
         self._q: queue.Queue[bytes | None] = queue.Queue(maxsize=200)
         self._proc = subprocess.Popen(cmd or [sys.executable, "-m",

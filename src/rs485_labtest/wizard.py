@@ -176,6 +176,9 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.duration = float(answers.get("duration", o.step_s))
         ns.soak = float(answers.get("soak", o.soak_s))
         ns.break_fer = float(answers.get("break_fer", o.break_fer))
+        ns.loop = bool(answers.get("loop", False))
+        ns.laps = int(answers.get("laps", 1))
+        ns.report_min = float(answers.get("report_min", 60.0))
     return mode, ns
 
 
@@ -262,7 +265,7 @@ def _ask_interface(console: Any) -> str:  # pragma: no cover - interactiu
 
 def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     """Preguntes propies del mode bus."""
-    from rich.prompt import FloatPrompt, IntPrompt, Prompt
+    from rich.prompt import Confirm, FloatPrompt, IntPrompt, Prompt
 
     _explain(console,
              "Quina instal.lacio imitem: baud, format i pauses de partida. Despres "
@@ -300,6 +303,14 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     answers["soak"] = 60 * FloatPrompt.ask("Minuts sostinguts al límit",
                                            default=Options().soak_s / 60)
     _explain(console,
+             "Sense final: en acabar torna a comencar, volta rere volta, fins que "
+             "l'aturis amb Ctrl-C. Avisa per Telegram si una volta falla i envia un "
+             "informe cada cert temps.")
+    answers["loop"] = Confirm.ask("Sense final (donant voltes)?", default=False)
+    if answers["loop"]:
+        answers["report_min"] = FloatPrompt.ask("Informe cada quants minuts",
+                                                default=60.0)
+    _explain(console,
              "Surt al nom de l'informe. Ex: BUS_coure i BUS_fibra, per comparar-los "
              "despres amb 'rs485-labtest compare'.")
     answers["label"] = Prompt.ask("Etiqueta", default="")
@@ -307,20 +318,19 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
 
 
 def _ask_notify(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
-    import os
 
     from rich.prompt import Confirm
 
-    from .notify import ENV_CHAT, ENV_TOKEN
+    from .notify import ENV_CHAT, ENV_TOKEN, settings
 
-    have = bool(os.environ.get(ENV_TOKEN) and os.environ.get(ENV_CHAT))
+    have = bool(settings().get(ENV_TOKEN) and settings().get(ENV_CHAT))
     _explain(console,
              "Avisa per Telegram a cada FAIL i envia un resum en acabar; ideal "
              "per a corrides llargues (soak).",
-             (f"Configuracio detectada ({ENV_TOKEN} i {ENV_CHAT} definits)."
+             ("Telegram ja esta configurat en aquest equip."
               if have else
-              f"Cal exportar {ENV_TOKEN} i {ENV_CHAT}; prova-ho amb "
-              f"'rs485-labtest notify-test'. Sense aixo, no s'enviara res."))
+              "Telegram NO esta configurat: surt i fes 'rs485-labtest notify-setup'. "
+              "Sense aixo, no s'enviara res."))
     if have:
         answers["notify"] = "auto" if Confirm.ask(
             "Vols notificacions Telegram?", default=True) else "off"
@@ -577,7 +587,9 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                  *(f"[bold]mòdul {i}[/] {p}" for i, p in enumerate(ns.slave_ports, 1)),
                  f"[bold]baud[/] {ns.baud} 8{ns.parity}{ns.stopbits:g} "
                  f"→ pujant fins a {ns.max_baud}",
-                 f"[bold]sostingut[/] {ns.soak / 60:g} min"]
+                 f"[bold]sostingut[/] {ns.soak / 60:g} min",
+                 "[bold]voltes[/] " + (f"sense final · informe cada {ns.report_min:g} min"
+                                        if ns.loop else str(ns.laps))]
         console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
                             border_style="bright_cyan", title_align="left"))
         return

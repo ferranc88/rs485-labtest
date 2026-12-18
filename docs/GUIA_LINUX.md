@@ -94,6 +94,16 @@ vigilància). **Es fa al PC del laboratori**, el que corre els tests.
 > El token dona control total del bot: escriu-lo només al teu terminal, mai en
 > un xat ni en un commit.
 
+**La manera fàcil** (un cop per equip i per usuari), amb el bot ja creat:
+```bash
+cd ~/rs485-labtest && source .venv/bin/activate
+rs485-labtest notify-setup
+```
+Enganxa-hi el token (no es veu mentre l'escrius), confirma el chat_id amb Enter
+i t'arriba un missatge de prova. Queda desat només per al teu usuari i val per
+a tots els modes, també per SSH i dins de `tmux`. Els passos de sota són
+l'alternativa manual amb variables d'entorn.
+
 **1. Crear el bot** (un cop, des del teu Telegram al mòbil):
 - Parla amb **@BotFather** → envia `/newbot` → segueix les instruccions.
 - Et dona un **token** com `123456789:ABCdef...`. Guarda'l.

@@ -8,7 +8,21 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
+- **Mode `bus` a voltes** (`--loop` sense final, o `--laps N`): repeteix la
+  campanya sencera i torna a buscar els límits a cada volta. Avisa per Telegram
+  quan una volta falla i quan es recupera, i envia un informe cada
+  `--report-min` minuts (60 per defecte): voltes, interrogacions perdudes per
+  mòdul i com es mou la velocitat màxima. Desa una línia per volta
+  (`*_voltes.jsonl`) i l'informe complet de la primera i de les que fallen.
+  També al wizard.
+- **`notify-setup`**: configura Telegram en un pas. Demana el token sense
+  mostrar-lo, troba el chat_id, envia un missatge de prova i ho desa a
+  `~/.config/rs485-labtest/telegram.env`, només llegible per l'usuari. Funciona
+  igual des d'un terminal, per SSH o dins de `tmux` (el `~/.bashrc` no es
+  llegeix en shells no interactius). Les variables d'entorn encara manen.
 - **Vista animada del mode `bus`** (`--live auto|rich|plain`): dibuixa qui parla
   i cap on, quina fase corre, què fa i per què. Corre en un procés a part per no
   alterar les mesures. Demo sense maquinari: `scripts/demo_bus_view.py`.

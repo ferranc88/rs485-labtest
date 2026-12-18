@@ -252,3 +252,68 @@ def test_multimonitor_fans_out_and_ors_progress():
     multi.test_end({})
     multi.battery_end([], 0, 1.0, "x")
     assert a.calls == b.calls == ["start", "prog", "end", "done"]
+
+
+# ---------------------------------------------------------------- fitxer de config
+def test_config_file_roundtrip_and_private(tmp_path):
+    import os
+    import sys
+
+    from rs485_labtest.notify import load_config, save_config
+
+    p = save_config("123:ABC", "111,222", tmp_path / "sub" / "telegram.env")
+    assert load_config(p) == {ENV_TOKEN: "123:ABC", ENV_CHAT: "111,222"}
+    if sys.platform != "win32":
+        assert os.stat(p).st_mode & 0o777 == 0o600
+    assert load_config(tmp_path / "no_hi_es") == {}
+    # tambe val amb les linies tal com son a un .bashrc
+    p.write_text(f'export {ENV_TOKEN}="123:ABC"\n# nota\nexport {ENV_CHAT}=111\n', encoding="utf-8")
+    assert load_config(p) == {ENV_TOKEN: "123:ABC", ENV_CHAT: "111"}
+
+
+def test_config_file_is_used_without_env_vars_and_env_wins(monkeypatch):
+    from rs485_labtest import notify
+
+    monkeypatch.delenv(ENV_TOKEN, raising=False)
+    monkeypatch.delenv(ENV_CHAT, raising=False)
+    assert TelegramNotifier.from_env() is None
+    notify.save_config("del-fitxer", "111")
+    n = TelegramNotifier.from_env()             # com dins de tmux o per SSH: sense .bashrc
+    assert n is not None and n.token == "del-fitxer" and n.chat_ids == ["111"]
+    monkeypatch.setenv(ENV_CHAT, "999")
+    assert TelegramNotifier.from_env().chat_ids == ["999"]
+
+
+def _setup(monkeypatch, token, chat, sends_ok=True, found=(("555", "Ferran"),)):
+    from rs485_labtest import cli, notify
+
+    sent = []
+    monkeypatch.delenv(ENV_TOKEN, raising=False)
+    monkeypatch.delenv(ENV_CHAT, raising=False)
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": token)
+    monkeypatch.setattr("builtins.input", lambda prompt="": chat)
+    monkeypatch.setattr(notify, "discover_chat_ids", lambda t: list(found))
+    monkeypatch.setattr(TelegramNotifier, "_send_one",
+                        lambda self, cid, text: sent.append((self.token, cid)) or sends_ok)
+    cli.main(["notify-setup"])
+    return sent
+
+
+def test_notify_setup_saves_after_a_successful_test_message(monkeypatch, capsys):
+    from rs485_labtest.notify import load_config
+
+    sent = _setup(monkeypatch, "123:ABC", "")       # Enter: el xat trobat
+    assert sent == [("123:ABC", "555")]
+    assert load_config() == {ENV_TOKEN: "123:ABC", ENV_CHAT: "555"}
+    assert "123:ABC" not in capsys.readouterr().out  # el token no surt mai per pantalla
+
+
+def test_notify_setup_saves_nothing_if_the_message_fails(monkeypatch):
+    import pytest
+
+    from rs485_labtest.notify import load_config
+
+    with pytest.raises(SystemExit) as ei:
+        _setup(monkeypatch, "dolent", "555", sends_ok=False)
+    assert "No s'ha desat res" in str(ei.value)
+    assert load_config() == {}
