@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Callable
 
 from . import __version__
@@ -239,6 +241,42 @@ def build_parser() -> argparse.ArgumentParser:
     pbus.add_argument("--seed", type=int, default=None)
     pbus.add_argument("--notify", choices=["auto", "telegram", "off"], default="auto",
                       help="resum per Telegram en acabar")
+
+    psn = sub.add_parser("sonda",
+                         help="captura els pins del driver amb un Saleae mentre corre el "
+                              "bus i compara el que es genera amb el que hi arriba")
+    psn.add_argument("--ch", nargs="+", metavar="N=PUNT",
+                     help="on va cada punta: canal=convertidor.PIN amb PIN = DI, RO o DE; "
+                          "p.ex. 0=conv1.RO 1=conv2.DI 2=conv2.DE")
+    psn.add_argument("--check", action="store_true",
+                     help="nomes comprova el Saleae i que es veu a cada punta, sense bus")
+    psn.add_argument("--replay", default=None, metavar="CARPETA",
+                     help="torna a analitzar una captura desada, sense maquinari")
+    psn.add_argument("--port", default=None, help="port que fa de central")
+    psn.add_argument("--slave-ports", nargs="+", default=None, metavar="PORT",
+                     help="un port per modul (com al mode bus)")
+    psn.add_argument("--install", choices=list(INSTALLS), default="generic",
+                     help="format i pauses del transit (per defecte generic)")
+    psn.add_argument("--bauds", type=int, nargs="+", default=None,
+                     help="velocitats a capturar, la primera ha d'anar be; p.ex. "
+                          "115200 230400 235200 (per defecte, la de la instal.lacio)")
+    psn.add_argument("--baud", type=int, default=None, help="baud de partida dels moduls")
+    psn.add_argument("--parity", choices=["N", "E", "O"], default=None)
+    psn.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=None)
+    psn.add_argument("--seconds", type=float, default=3.0,
+                     help="segons de captura per velocitat (per defecte %(default)s)")
+    psn.add_argument("--sample-rate", type=int, default=25_000_000,
+                     help="mostres per segon (per defecte %(default)s)")
+    psn.add_argument("--threshold", type=float, choices=[1.2, 1.8, 3.3], default=3.3,
+                     help="tensio logica, nomes als Pro (per defecte %(default)s)")
+    psn.add_argument("--de-active-low", action="store_true",
+                     help="el DE habilita a 0 en lloc d'a 1")
+    psn.add_argument("--simulate", action="store_true",
+                     help="fa servir un Saleae simulat (per provar la instal.lacio)")
+    psn.add_argument("--label", default="")
+    psn.add_argument("--notes", default="")
+    psn.add_argument("--outdir", default="results")
+    psn.add_argument("--seed", type=int, default=None)
     return ap
 
 
@@ -499,9 +537,98 @@ def _bus_ports(master: str, wanted: list[str]) -> list[str]:
     return wanted
 
 
+@contextmanager
+def _bus_session(args: argparse.Namespace, names: dict[int, str], seed: int
+                 ) -> Iterator[tuple[BusMaster, dict[int, subprocess.Popen[bytes]]]]:
+    """Arrenca un proces per modul i obre la central; ho tanca tot en sortir."""
+    import copy
+
+    slaves: dict[int, subprocess.Popen[bytes]] = {}
+    try:
+        for a, p in names.items():
+            s = copy.copy(args)
+            s.slave_port, s.addr = p, a
+            slaves[a] = _start_slave(s)
+        ser = open_port(args.port, args.baud, args.parity, args.stopbits)
+        try:
+            yield BusMaster(ser, list(names), seed=seed,
+                            char_bits=9 + (args.parity != "N") + args.stopbits), slaves
+        finally:
+            ser.close()
+    finally:
+        for proc in slaves.values():
+            _stop_slave(proc)
+
+
+def _run_sonda(args: argparse.Namespace) -> None:
+    """Transit del bus + captura amb el Saleae, i comparacio trama a trama."""
+    import random
+
+    from .probe import (
+        ProbeError,
+        SaleaeProbe,
+        analyze_folder,
+        check_lines,
+        parse_channels,
+        run_probe,
+        stamp_utc,
+    )
+    from .wire import load_csv
+
+    if args.replay:
+        print(f"\nInforme: {analyze_folder(args.replay)}")
+        return
+    if not args.ch:
+        sys.exit("[sonda] falta dir on va cada punta, p.ex.  --ch 0=conv1.RO 1=conv2.DI "
+                 "2=conv2.DE")
+    try:
+        channels = parse_channels(args.ch)
+    except ValueError as exc:
+        sys.exit(f"[sonda] {exc}")
+
+    label = args.label or "sonda"
+    stamp = stamp_utc()
+    folder = os.path.join(args.outdir, f"sonda_{label}_{stamp}")
+    try:
+        with SaleaeProbe(channels, args.sample_rate, args.threshold, args.simulate) as probe:
+            print(f"\n=== SONDA AL DRIVER === Saleae {probe.model}, "
+                  f"{args.sample_rate / 1e6:g} MS/s")
+            for i, n in channels.items():
+                print(f"  canal {i}  {n}")
+            if args.check:
+                with probe.capture(folder):
+                    time.sleep(args.seconds)
+                print("\n".join(check_lines(load_csv(os.path.join(folder, "digital.csv")))))
+                return
+            if not args.port or not args.slave_ports:
+                sys.exit("[sonda] falten --port (central) i --slave-ports (moduls)")
+            inst = INSTALLS[args.install]
+            bauds = list(dict.fromkeys(args.bauds or [inst.baud]))
+            args.baud = args.baud or inst.baud
+            args.parity = args.parity or inst.parity
+            args.stopbits = args.stopbits or inst.stopbits
+            seed = random.randrange(2**31) if args.seed is None else args.seed
+            names = dict(enumerate(_bus_ports(args.port, args.slave_ports), 1))
+            meta = dict(kind="sonda", script_version=__version__, timestamp_utc=stamp,
+                        label=label, install=args.install, port=args.port,
+                        nodes={str(a): p for a, p in names.items()}, parity=args.parity,
+                        stopbits=args.stopbits, seed=seed, model=probe.model,
+                        sample_rate=args.sample_rate, de_active_low=args.de_active_low,
+                        channels={str(i): n for i, n in channels.items()},
+                        operator_notes=args.notes, **_env_meta())
+            with _bus_session(args, names, seed) as (master, _slaves):
+                mute, _ = master.wait_all(3.0)
+                if mute:
+                    sys.exit(f"[sonda] no contesten els moduls {mute}: revisa el muntatge "
+                             f"abans de capturar")
+                run_probe(master, probe, bauds, args.seconds, inst, folder, meta)
+    except ProbeError as exc:
+        sys.exit(f"[sonda] {exc}")
+    print(f"\nInforme: {analyze_folder(folder)}\nCaptures: {folder}")
+
+
 def _run_bus(args: argparse.Namespace) -> None:
     """Una central i N moduls en aquest PC: simula, empeny i informa."""
-    import copy
     import random
 
     from .notify import build_notifier
@@ -543,80 +670,66 @@ def _run_bus(args: argparse.Namespace) -> None:
     laps_path = os.path.join(args.outdir, f"rs485bus_{label}_{_stamp()}_voltes.jsonl")
     stats = LoopStats(label, inst.title, names)
     doc: dict[str, Any] | None = None
-    slaves: dict[int, subprocess.Popen[bytes]] = {}
     dead: list[int] = []
-    try:
-        for a, p in names.items():
-            s = copy.copy(args)
-            s.slave_port, s.addr = p, a
-            slaves[a] = _start_slave(s)
-        ser = open_port(args.port, args.baud, args.parity, args.stopbits)
-        try:
-            master = BusMaster(ser, list(names), seed=seed,
-                               char_bits=9 + (args.parity != "N") + args.stopbits)
-            opts = Options(nominal_s=args.nominal, step_s=args.duration,
-                           soak_s=args.soak, max_baud=args.max_baud,
-                           max_fer=args.max_fer, break_fer=args.break_fer)
-            view = make_view("plain" if args.quiet else args.live)
-            say: Callable[[str], None] = print if view is None else view.say
-            emit = None if view is None else view.emit
-            if view is not None:
-                view.emit("start", title=f"{inst.title} · {args.baud} bps {fmt}",
-                          label=label, baud=args.baud,
-                          nodes={str(a): p for a, p in names.items()})
+    with _bus_session(args, names, seed) as (master, slaves):
+        opts = Options(nominal_s=args.nominal, step_s=args.duration,
+                       soak_s=args.soak, max_baud=args.max_baud,
+                       max_fer=args.max_fer, break_fer=args.break_fer)
+        view = make_view("plain" if args.quiet else args.live)
+        say: Callable[[str], None] = print if view is None else view.say
+        emit = None if view is None else view.emit
+        if view is not None:
+            view.emit("start", title=f"{inst.title} · {args.baud} bps {fmt}",
+                      label=label, baud=args.baud,
+                      nodes={str(a): p for a, p in names.items()})
 
-            def run_lap(n: int) -> dict[str, Any]:
-                nonlocal doc
-                if looping:
-                    say(f"\n========== VOLTA {n} ==========")
-                    if emit is not None:
-                        emit("lap", n=n)
-                doc = BusStress(master, names, inst, opts, say=say, emit=emit).run()
-                return doc
-
-            def save_lap(summary: dict[str, Any], lap_doc: dict[str, Any]) -> None:
-                with open(laps_path, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(summary) + "\n")
-                # informe complet de la primera volta i de les que fallen
-                if summary["lap"] == 1 or (not summary["ok"]
-                                           and stats.failed <= MAX_FAILED_REPORTS):
-                    write_bus_report(lap_doc, meta_for(f"{label}_volta{summary['lap']}"),
-                                     inst, args.outdir)
-
-            def send(text: str) -> None:
-                say(text)
+        def run_lap(n: int) -> dict[str, Any]:
+            nonlocal doc
+            if looping:
+                say(f"\n========== VOLTA {n} ==========")
                 if emit is not None:
-                    emit("info", text=text.splitlines()[0])
-                if notifier is not None:
-                    notifier.send(text)
+                    emit("lap", n=n)
+            doc = BusStress(master, names, inst, opts, say=say, emit=emit).run()
+            return doc
 
-            try:
-                if not looping:
-                    run_lap(1)
-                else:
-                    if notifier is not None:
-                        notifier.send(
-                            f"🚀 rs485-labtest — {label}: estres de bus a voltes, "
-                            f"{inst.title} amb {len(names)} moduls. "
-                            f"Informe cada {args.report_min:g} min.")
-                    try:
-                        run_loop(run_lap, stats, report_s=args.report_min * 60,
-                                 send=send, say=say, save_lap=save_lap,
-                                 max_laps=max_laps)
-                    except Exception as exc:
-                        send(f"💥 rs485-labtest — {label}: aturat per un error a la "
-                             f"volta {stats.laps + 1}: {exc}")
-                        raise
-            finally:
-                if view is not None:
-                    view.close()
+        def save_lap(summary: dict[str, Any], lap_doc: dict[str, Any]) -> None:
+            with open(laps_path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(summary) + "\n")
+            # informe complet de la primera volta i de les que fallen
+            if summary["lap"] == 1 or (not summary["ok"]
+                                       and stats.failed <= MAX_FAILED_REPORTS):
+                write_bus_report(lap_doc, meta_for(f"{label}_volta{summary['lap']}"),
+                                 inst, args.outdir)
+
+        def send(text: str) -> None:
+            say(text)
+            if emit is not None:
+                emit("info", text=text.splitlines()[0])
+            if notifier is not None:
+                notifier.send(text)
+
+        try:
+            if not looping:
+                run_lap(1)
+            else:
+                if notifier is not None:
+                    notifier.send(
+                        f"🚀 rs485-labtest — {label}: estres de bus a voltes, "
+                        f"{inst.title} amb {len(names)} moduls. "
+                        f"Informe cada {args.report_min:g} min.")
+                try:
+                    run_loop(run_lap, stats, report_s=args.report_min * 60,
+                             send=send, say=say, save_lap=save_lap,
+                             max_laps=max_laps)
+                except Exception as exc:
+                    send(f"💥 rs485-labtest — {label}: aturat per un error a la "
+                         f"volta {stats.laps + 1}: {exc}")
+                    raise
         finally:
-            ser.close()
+            if view is not None:
+                view.close()
         if doc is not None and not doc["aborted"]:
             dead = [a for a, proc in slaves.items() if proc.poll() is not None]
-    finally:
-        for proc in slaves.values():
-            _stop_slave(proc)
     assert doc is not None
 
     if looping:
@@ -674,6 +787,8 @@ def _validate_tests(args: argparse.Namespace) -> None:
 def _dispatch(args: argparse.Namespace) -> None:
     if args.mode == "bus":
         _run_bus(args)
+    elif args.mode == "sonda":
+        _run_sonda(args)
     elif args.mode == "slave" and getattr(args, "addr", None) is not None:
         if not 1 <= args.addr <= 254:               # 255 es la difusio
             sys.exit("[slave] --addr ha d'estar entre 1 i 254")

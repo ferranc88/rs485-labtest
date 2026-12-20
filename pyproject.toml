@@ -28,6 +28,7 @@ classifiers = [
 rs485-labtest = "rs485_labtest.cli:main"
 
 [project.optional-dependencies]
+saleae = ["logic2-automation>=2.4"]      # mode 'sonda'
 dev = ["pytest>=7", "ruff>=0.4", "mypy>=1.8"]
 
 [tool.hatch.version]

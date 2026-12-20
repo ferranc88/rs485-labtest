@@ -26,8 +26,9 @@ from .interfaces import (
     interface_duplex,
     interface_for_wires,
 )
+from .transport import real_ports
 
-_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra", "bus")
+_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra", "bus", "sonda")
 _LIVE = ("auto", "rich", "plain")
 _PROFILES = ("smoke", "standard", "soak", "endurance")
 
@@ -70,6 +71,8 @@ def preset_summary(name: str, entry: dict[str, Any]) -> str:
     if entry.get("mode") == "bus":
         parts[2:] = [f"{len(entry.get('slave_ports', []))} mòduls",
                      str(entry.get("install", "spc"))]
+    elif entry.get("mode") == "sonda":
+        parts[2:] = [f"{len(entry.get('ch', []))} puntes"]
     if entry.get("label"):
         parts.append(str(entry["label"]))
     when = entry.get("_saved_at", "")
@@ -179,6 +182,18 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.loop = bool(answers.get("loop", False))
         ns.laps = int(answers.get("laps", 1))
         ns.report_min = float(answers.get("report_min", 60.0))
+    elif mode == "sonda":
+        ns.ch = list(answers["ch"])
+        ns.slave_ports = list(answers["slave_ports"])
+        ns.install = answers.get("install", "generic")
+        ns.bauds = list(answers.get("bauds") or []) or None
+        ns.baud = ns.parity = ns.stopbits = None         # els de la instal.lacio
+        ns.seconds = float(answers.get("seconds", 3.0))
+        ns.sample_rate = int(answers.get("sample_rate", 25_000_000))
+        ns.threshold = float(answers.get("threshold", 3.3))
+        ns.de_active_low = bool(answers.get("de_active_low", False))
+        ns.check = ns.simulate = False
+        ns.replay = None
     return mode, ns
 
 
@@ -188,7 +203,8 @@ def _discover_ports() -> list[tuple[str, str]]:
         from serial.tools import list_ports
     except ImportError:  # pragma: no cover
         return []
-    return [(p.device, (p.description or "").strip()) for p in list_ports.comports()]
+    return [(p.device, (p.description or "").strip())
+            for p in real_ports(list_ports.comports())]
 
 
 def _ask_port(console: Any, prompt: str) -> str:
@@ -317,6 +333,45 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     answers["notes"] = Prompt.ask("Notes de l'operador", default="")
 
 
+def _ask_sonda(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
+    """Preguntes propies del mode sonda (Saleae)."""
+    from rich.prompt import FloatPrompt, IntPrompt, Prompt
+
+    from .probe import parse_channels
+
+    _explain(console,
+             "On va cada punta del Saleae: canal=convertidor.PIN, amb PIN = DI "
+             "(entrada del driver), RO (sortida del receptor) o DE (habilitacio).",
+             "Massa comuna i sense injectar mode comu: el Saleae no esta aillat.")
+    while True:
+        raw = Prompt.ask("Puntes", default="0=conv1.RO 1=conv2.DI 2=conv2.DE "
+                                           "3=conv2.RO 4=conv1.DI")
+        try:
+            parse_channels(raw.split())
+            break
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+    answers["ch"] = raw.split()
+    answers["port"] = _ask_port(console, "Port que fa de CENTRAL")
+    n = IntPrompt.ask("Quants mòduls (slaves) hi ha?", default=2)
+    answers["slave_ports"] = [_ask_port(console, f"Port del mòdul {i}")
+                              for i in range(1, n + 1)]
+    _explain(console,
+             "Es fa una captura per velocitat. La primera ha de ser una que vagi be: "
+             "d'alla s'apren per on passa cada trama.")
+    while True:
+        try:
+            answers["bauds"] = parse_baud_list(Prompt.ask(
+                "Velocitats a capturar", default="115200 230400 235200"))
+            break
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+    answers["install"] = "generic"
+    answers["seconds"] = FloatPrompt.ask("Segons per captura", default=3.0)
+    answers["label"] = Prompt.ask("Etiqueta", default="")
+    answers["notes"] = Prompt.ask("Notes de l'operador", default="")
+
+
 def _ask_notify(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
 
     from rich.prompt import Confirm
@@ -407,13 +462,18 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
              "cobre-fibra = campanya: la bateria en coure, canvies als "
              "mediaconverters, la mateixa en fibra, i ho compara sol.",
              "bus = una central i N moduls al mateix bus: imita una instal.lacio "
-             "d'intrusio i l'empeny fins que peta.")
+             "d'intrusio i l'empeny fins que peta.",
+             "sonda = captura els pins del driver amb un Saleae i els compara amb "
+             "el que s'ha generat.")
     answers["mode"] = Prompt.ask(
         "Mode", choices=list(_MODES), default="duo")
 
-    if answers["mode"] == "bus":
-        _ask_bus(console, answers)
-        _ask_notify(console, answers)
+    if answers["mode"] in ("bus", "sonda"):
+        if answers["mode"] == "bus":
+            _ask_bus(console, answers)
+            _ask_notify(console, answers)
+        else:
+            _ask_sonda(console, answers)
         mode, ns = build_namespace(answers)
         _print_summary(console, mode, ns)
         _maybe_save(console, answers)
@@ -581,6 +641,15 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                             border_style="bright_cyan", title_align="left"))
         return
 
+    if mode == "sonda":
+        lines = ["[bold]mode[/] sonda (Saleae)",
+                 "[bold]puntes[/] " + "  ".join(ns.ch),
+                 f"[bold]central[/] {ns.port}",
+                 *(f"[bold]mòdul {i}[/] {p}" for i, p in enumerate(ns.slave_ports, 1)),
+                 f"[bold]velocitats[/] {ns.bauds} · {ns.seconds:g} s cadascuna"]
+        console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
+                            border_style="bright_cyan", title_align="left"))
+        return
     if mode == "bus":
         lines = [f"[bold]mode[/] bus · {INSTALLS[ns.install].title}",
                  f"[bold]central[/] {ns.port}",

@@ -8,6 +8,21 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-20
+
+### Added
+- **Mode `sonda`** (guia a `docs/SONDA_SALEAE.md`): captura els pins del driver
+  (DI, DE, RO) amb un Saleae mentre corre el trànsit del bus i compara trama a
+  trama el que s'ha generat amb el que es veu a cada punt. Diu en quin tram es
+  perd cada interrogació, quant triga el driver a deixar anar el bus, la
+  velocitat real i la deformació dels bits. `--check` comprova les puntes i
+  `--replay` torna a analitzar una captura. Requereix `logic2-automation`
+  (extra `saleae`). També al wizard.
+
+### Fixed
+- El wizard i `--slave-ports auto` ja no ofereixen els 32 `ttyS` que Linux llista
+  encara que no existeixin.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

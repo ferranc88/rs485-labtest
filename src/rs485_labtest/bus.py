@@ -202,11 +202,15 @@ class BusMaster:
         self.seq = 0
         self.line = dict(junk=0, crc_err=0, late=0, local_echo=0)
         self.on_progress: Callable[[dict[str, Any]], None] | None = None
+        # si es una llista, hi queda cada interrogacio (per comparar amb el Saleae)
+        self.trace: list[dict[str, Any]] | None = None
+        self._last_frame = b""
 
     # ---- primitives
     def _send(self, addr: int, op: int, body: bytes) -> int:
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         frame = build_frame(T_BUS_REQ, self.seq, ADDR.pack(addr, op) + body)
+        self._last_frame = frame
         self.ser.write(frame)
         return len(frame)
 
@@ -260,6 +264,9 @@ class BusMaster:
             addr, OP_POLL, POLL.pack(resp, turn_us) + self.rng.randbytes(req), timeout)
         if status == "ok" and answer != filler(addr, seq, resp):
             status = "mismatch"
+        if self.trace is not None:
+            self.trace.append(dict(seq=seq, addr=addr, req=self._last_frame.hex(),
+                                   resp=resp, status=status, rtt_ms=rtt))
         return status, rtt
 
     def stats(self, addr: int, tries: int = 3) -> dict[str, int] | None:

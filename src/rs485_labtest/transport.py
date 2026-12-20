@@ -10,7 +10,8 @@ El ``TestEngine`` i el slave treballen contra la interficie minima
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 try:
     import serial
@@ -37,12 +38,18 @@ class PortUnavailable(Exception):
     """El port no existeix o no s'hi pot accedir (nom erroni o permisos)."""
 
 
+def real_ports(ports: Iterable[Any]) -> list[Any]:
+    """Treu els ttyS de la placa: Linux en llista 32 encara que no existeixin."""
+    ports = list(ports)
+    return [p for p in ports if p.hwid != "n/a"] or ports
+
+
 def available_ports() -> list[str]:
     """Ports serie detectats al sistema, per ajudar quan el nom es erroni."""
     found: list[str] = []
     try:
         from serial.tools import list_ports
-        found = [p.device for p in list_ports.comports()]
+        found = [p.device for p in real_ports(list_ports.comports())]
     except Exception:  # pragma: no cover - list_ports pot no estar
         pass
     if not found:

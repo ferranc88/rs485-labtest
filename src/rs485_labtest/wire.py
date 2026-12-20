@@ -1,0 +1,465 @@
+"""Que passa de veritat al cable: analisi dels flancs capturats amb el Saleae.
+
+Parteix dels instants en que cada pin canvia (``digital.csv``) i de la traca de
+la central (que s'ha enviat i que n'ha tornat). Les trames es casen pel numero
+de sequencia, aixi que els rellotges del PC i del Saleae no cal que coincideixin.
+
+Cada punt de mesura es diu ``<convertidor>.<pin>``, p.ex. ``conv1.RO``:
+
+- ``DI``: el que entra al driver (el que el convertidor posara al bus)
+- ``RO``: el que el receptor ha entes del bus
+- ``DE``: habilitacio del driver; es mesura contra el ``DI`` del mateix nom
+
+Per quins punts passa cada trama i en quin ordre no es configura: s'apren de la
+captura (el primer que la veu va primer).
+"""
+
+from __future__ import annotations
+
+import bisect
+import csv
+import statistics
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+from .bus import ADDR, OP_POLL, filler
+from .protocol import HDR, HDR_LEN, MAX_PAYLOAD, SOF, T_BUS_REQ, T_BUS_RSP, build_frame, crc16
+
+MAX_MEASURED = 1500                # trames per punt i sentit on es mesuren els bits
+CARRIES = 0.1                      # un punt "porta" un sentit si en veu almenys el 10%
+
+
+# ------------------------------------------------------------------ senyal
+class Signal:
+    """Un pin digital: nivell inicial i instants de cada canvi."""
+
+    def __init__(self, initial: int, edges: list[float], end: float = 0.0) -> None:
+        self.initial = initial
+        self.edges = edges
+        self.end = max(end, edges[-1] if edges else 0.0)
+
+    def before(self, k: int) -> int:
+        """Nivell just abans del canvi ``k``."""
+        return self.initial ^ (k & 1)
+
+    def inverted(self) -> Signal:
+        return Signal(1 - self.initial, self.edges, self.end)
+
+    def idle_level(self) -> int:
+        """Nivell de repos: el de l'estona mes llarga sense cap canvi."""
+        if not self.edges:
+            return self.initial
+        bounds = [0.0, *self.edges, self.end]
+        k = max(range(len(bounds) - 1), key=lambda i: bounds[i + 1] - bounds[i])
+        return self.before(k)
+
+    def high_spans(self) -> list[tuple[float, float]]:
+        out = []
+        start = 0.0 if self.initial else None
+        for t in self.edges:
+            if start is None:
+                start = t
+            else:
+                out.append((start, t))
+                start = None
+        if start is not None:
+            out.append((start, self.end))
+        return out
+
+
+def load_csv(path: str) -> dict[str, Signal]:
+    """Llegeix el ``digital.csv`` de Saleae (``Time [s],canal,canal...``)."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        rows = csv.reader(f)
+        names = [n.strip() for n in next(rows)[1:]]
+        initial: list[int] = []
+        last: list[int] = []
+        edges: list[list[float]] = [[] for _ in names]
+        t = 0.0
+        for row in rows:
+            t = float(row[0])
+            levels = [int(v) for v in row[1:]]
+            if not initial:
+                initial, last = levels, levels
+                continue
+            for i, v in enumerate(levels):
+                if v != last[i]:
+                    edges[i].append(t)
+            last = levels
+    if not initial:
+        raise ValueError(f"{path}: captura buida")
+    return {n: Signal(initial[i], edges[i], t) for i, n in enumerate(names)}
+
+
+def estimate_baud(sig: Signal) -> float | None:
+    """Baud real a partir dels flancs, sense descodificar res.
+
+    De flanc de baixada a flanc de baixada el minim son 2 bits; mesurat aixi,
+    que els bits baixos surtin mes amples que els alts no hi influeix.
+    """
+    first = 0 if sig.before(0) == 1 else 1
+    falls = sig.edges[first::2]
+    gaps = sorted(b - a for a, b in zip(falls, falls[1:]))
+    if len(gaps) < 20:
+        return None
+    ref = gaps[len(gaps) // 50]                   # que un parasit no mani
+    cluster = [g for g in gaps if abs(g - ref) < 0.25 * ref]
+    return 2.0 / statistics.median(cluster)
+
+
+# ------------------------------------------------------------------ UART
+@dataclass
+class Char:
+    t0: float                      # inici del bit de start
+    t1: float                      # final de l'ultim bit de stop
+    value: int
+    ok: bool                       # bit de stop (i paritat) correctes
+    edge: int                      # index del flanc de start
+
+
+def decode_uart(sig: Signal, baud: float, parity: str = "N",
+                stopbits: float = 1) -> tuple[list[Char], int]:
+    """Descodifica 8 bits. Retorna (caracters, falsos starts)."""
+    bit = 1.0 / baud
+    edges, n_edges = sig.edges, len(sig.edges)
+    extra = 1 if parity in ("E", "O") else 0
+    out: list[Char] = []
+    glitches = 0
+    k = 0
+    ready = 0.0
+    while k < n_edges:
+        if edges[k] < ready or sig.before(k) == 0:
+            k += 1
+            continue
+        t0, j = edges[k], k
+        samples = []
+        for i in range(10 + extra):
+            at = t0 + (i + 0.5) * bit
+            while j + 1 < n_edges and edges[j + 1] <= at:
+                j += 1
+            samples.append(1 - sig.before(j))
+        if samples[0] != 0:                        # pols massa curt: no es un start
+            glitches += 1
+            k += 1
+            continue
+        value = sum(b << i for i, b in enumerate(samples[1:9]))
+        ok = samples[-1] == 1
+        if extra:
+            odd = (sum(samples[1:9]) + samples[9]) & 1
+            ok = ok and odd == (1 if parity == "O" else 0)
+        out.append(Char(t0, t0 + (9 + extra + stopbits) * bit, value, ok, k))
+        ready = t0 + (9.5 + extra) * bit
+        k = max(k + 1, j)
+    return out, glitches
+
+
+@dataclass
+class WireFrame:
+    ftype: int
+    seq: int
+    raw: bytes
+    t0: float
+    t1: float
+    chars: list[Char]
+
+
+def find_frames(chars: list[Char]) -> tuple[list[WireFrame], int]:
+    """Trames amb CRC bo. Retorna (trames, bytes que no son de cap trama)."""
+    data = bytes(c.value for c in chars)
+    out: list[WireFrame] = []
+    i = junk = 0
+    while i < len(data):
+        if data[i] == SOF and len(data) - i >= HDR_LEN + 2:
+            _, ftype, seq, length = HDR.unpack_from(data, i)
+            end = i + HDR_LEN + length + 2
+            if ftype in (T_BUS_REQ, T_BUS_RSP) and length <= MAX_PAYLOAD and end <= len(data):
+                raw = data[i:end]
+                if crc16(raw[:-2]) == int.from_bytes(raw[-2:], "little"):
+                    out.append(WireFrame(ftype, seq, raw, chars[i].t0, chars[end - 1].t1,
+                                         chars[i:end]))
+                    i = end
+                    continue
+        i += 1
+        junk += 1
+    return out, junk
+
+
+def measure_bits(sig: Signal, frames: list[WireFrame], baud: float) -> dict[str, float] | None:
+    """Baud real i deformacio dels bits, dins dels caracters de trames bones."""
+    bit = 1.0 / baud
+    total_t = total_n = 0.0
+    lows: list[tuple[float, int]] = []
+    for fr in frames[:MAX_MEASURED]:
+        for c in fr.chars:
+            k, last_fall = c.edge, c.t0
+            limit = c.t0 + 9.2 * bit
+            while k + 1 < len(sig.edges) and sig.edges[k + 1] <= limit:
+                width = sig.edges[k + 1] - sig.edges[k]
+                if sig.before(k) == 1:                       # baixada -> pujada: bits a 0
+                    lows.append((width, max(1, round(width / bit))))
+                else:
+                    last_fall = sig.edges[k + 1]
+                k += 1
+            n = round((last_fall - c.t0) / bit)
+            if n:
+                total_t += last_fall - c.t0
+                total_n += n
+    if not total_n or not lows:
+        return None
+    real = total_t / total_n
+    errors = sorted((w - n * real) / real * 100.0 for w, n in lows)
+    return dict(baud=1.0 / real,
+                skew_pct=statistics.fmean(errors),           # + : els zeros s'allarguen
+                worst_pct=max(abs(errors[len(errors) // 100]),
+                              abs(errors[-1 - len(errors) // 100])))
+
+
+# ------------------------------------------------------------------ analisi
+@dataclass
+class Point:
+    """Tot el que s'ha vist en un pin de dades."""
+
+    name: str
+    sig: Signal
+    inverted: bool = False
+    decoded_at: float = 0.0
+    baud_seen: float | None = None
+    chars: int = 0
+    framing: int = 0
+    glitches: int = 0
+    req: dict[int, WireFrame] = field(default_factory=dict)
+    rsp: dict[int, WireFrame] = field(default_factory=dict)
+
+
+@dataclass
+class Route:
+    """Per quins punts passa cada sentit, en ordre."""
+
+    req: list[str]
+    rsp: dict[int, list[str]]      # per adreca del modul
+
+
+def _expected(p: dict[str, Any]) -> tuple[bytes, bytes]:
+    addr, seq = p["addr"], p["seq"]
+    return bytes.fromhex(p["req"]), build_frame(
+        T_BUS_RSP, seq, ADDR.pack(addr, OP_POLL) + filler(addr, seq, p["resp"]))
+
+
+def _decode_point(name: str, sig: Signal, baud: float, parity: str, stopbits: float,
+                  want_req: dict[int, bytes], want_rsp: dict[int, bytes]) -> Point:
+    pt = Point(name, sig)
+    if sig.idle_level() == 0 and sig.edges:
+        pt.inverted, pt.sig = True, sig.inverted()
+    pt.baud_seen = estimate_baud(pt.sig)
+    rates = [baud]
+    if pt.baud_seen and abs(pt.baud_seen / baud - 1) > 0.02:
+        rates.append(pt.baud_seen)                  # potser parla a una altra velocitat
+    for rate in rates:
+        chars, glitches = decode_uart(pt.sig, rate, parity, stopbits)
+        frames, _ = find_frames(chars)
+        ours = [f for f in frames if (want_req if f.ftype == T_BUS_REQ else want_rsp)
+                .get(f.seq) == f.raw]
+        pt.decoded_at = rate
+        if ours:
+            break
+    # nomes compta el que passa mentre hi ha transit del test
+    start = min((f.t0 for f in ours), default=0.0) - 1e-3
+    stop = max((f.t1 for f in ours), default=pt.sig.end) + 1e-3
+    inside = [c for c in chars if start <= c.t0 <= stop]
+    pt.chars, pt.framing = len(inside), sum(not c.ok for c in inside)
+    pt.glitches = glitches
+    for f in ours:
+        (pt.req if f.ftype == T_BUS_REQ else pt.rsp).setdefault(f.seq, f)
+    return pt
+
+
+def _order(points: list[Point], seqs: list[int], attr: str) -> list[str]:
+    """Els punts que porten aquestes trames, del primer que les veu a l'ultim."""
+    if not seqs:
+        return []
+    carry = [p for p in points
+             if sum(s in getattr(p, attr) for s in seqs) >= max(1, CARRIES * len(seqs))]
+    if not carry:
+        return []
+
+    def lag(p: Point) -> float:
+        mine = getattr(p, attr)
+        return statistics.median(
+            mine[s].t0 - min(getattr(q, attr)[s].t0 for q in carry if s in getattr(q, attr))
+            for s in seqs if s in mine)
+
+    return [p.name for p in sorted(carry, key=lag)]
+
+
+def learn_route(points: list[Point], trace: list[dict[str, Any]]) -> Route:
+    addrs = sorted({p["addr"] for p in trace})
+    return Route(
+        req=_order(points, [p["seq"] for p in trace], "req"),
+        rsp={a: _order(points, [p["seq"] for p in trace if p["addr"] == a], "rsp")
+             for a in addrs})
+
+
+def _where_lost(poll: dict[str, Any], by_name: dict[str, Point], route: Route) -> str:
+    """En quin tram ha desaparegut una interrogacio fallada."""
+    seq, addr = poll["seq"], poll["addr"]
+    prev = "el PC central"
+    for name in route.req:
+        if name not in by_name or seq not in by_name[name].req:
+            return f"pregunta: entre {prev} i {name}"
+        prev = name
+    path = route.rsp.get(addr, [])
+    prev = f"el mòdul {addr}" if not route.req else f"{prev} / mòdul {addr}"
+    for name in path:
+        if name not in by_name or seq not in by_name[name].rsp:
+            return f"resposta: entre {prev} i {name}"
+        prev = name
+    return f"després de {prev}, cap al PC central" if path or route.req \
+        else "cap punt de mesura ho pot dir"
+
+
+def _spread(v: list[float]) -> dict[str, float]:
+    s = sorted(v)
+    return dict(min=s[0], p50=s[len(s) // 2], max=s[-1], n=len(s))
+
+
+def _enable(name: str, de: Signal, di: Point | None, ro: Point | None,
+            active_low: bool) -> dict[str, Any]:
+    """Temps del driver: quan s'habilita i, sobretot, quan deixa anar el bus."""
+    sig = de.inverted() if active_low else de
+    spans = sig.high_spans()
+    out: dict[str, Any] = dict(activations=len(spans), lead_us=None, hold_us=None,
+                               free_us=None, uncovered=0, cut=0, overlaps=0)
+    if di is None:
+        return out
+    starts = [a for a, _ in spans]
+    frames = sorted([*di.req.values(), *di.rsp.values()], key=lambda f: f.t0)
+    answers = sorted(f.t0 for f in ([*ro.req.values(), *ro.rsp.values()] if ro else []))
+    lead, hold, free = [], [], []
+    for f in frames:
+        i = bisect.bisect_right(starts, (f.t0 + f.t1) / 2) - 1
+        if i < 0 or spans[i][1] < (f.t0 + f.t1) / 2:
+            out["uncovered"] += 1                   # parla amb el driver apagat
+            continue
+        on, off = spans[i]
+        lead.append((f.t0 - on) * 1e6)
+        hold.append((off - f.t1) * 1e6)
+        bit = (f.t1 - f.t0) / len(f.chars) / 10
+        out["cut"] += off < f.t1 - bit              # talla abans del bit de stop
+        j = bisect.bisect_left(answers, f.t1)
+        if j < len(answers):
+            free.append((answers[j] - off) * 1e6)
+            out["overlaps"] += answers[j] < off
+    if lead:
+        out.update(lead_us=_spread(lead), hold_us=_spread(hold))
+    if free:
+        out["free_us"] = _spread(free)
+    return out
+
+
+def analyze(signals: dict[str, Signal], trace: list[dict[str, Any]], baud: int,
+            parity: str = "N", stopbits: float = 1, de_active_low: bool = False,
+            route: Route | None = None) -> tuple[dict[str, Any], Route]:
+    """Compara el que s'ha generat amb el que es veu a cada punt.
+
+    ``route`` es el cami apres en una captura sana: a una velocitat on no passa
+    res, la captura sola no pot dir per on hauria d'haver passat.
+    """
+    want = {p["seq"]: _expected(p) for p in trace}
+    want_req = {s: w[0] for s, w in want.items()}
+    want_rsp = {s: w[1] for s, w in want.items()}
+    data = {n: s for n, s in signals.items() if not n.upper().endswith(".DE")}
+    points = [_decode_point(n, s, baud, parity, stopbits, want_req, want_rsp)
+              for n, s in data.items()]
+    by_name = {p.name: p for p in points}
+    if route is None:
+        route = learn_route(points, trace)
+
+    n_by_addr = Counter(p["addr"] for p in trace)
+    answered = {p["seq"] for p in trace if p["status"] == "ok"}
+    out_points: dict[str, Any] = {}
+    for p in points:
+        expect_rsp = sum(n_by_addr[a] for a, path in route.rsp.items() if p.name in path)
+        out_points[p.name] = dict(
+            inverted=p.inverted, activity=len(p.sig.edges), baud_seen=p.baud_seen,
+            decoded_at=p.decoded_at, chars=p.chars, framing=p.framing, glitches=p.glitches,
+            req=dict(seen=len(p.req), expected=len(trace) if p.name in route.req else 0,
+                     bits=measure_bits(p.sig, list(p.req.values()), p.decoded_at)),
+            rsp=dict(seen=len(p.rsp), expected=expect_rsp,
+                     bits=measure_bits(p.sig, list(p.rsp.values()), p.decoded_at)))
+
+    hops = []
+    for kind, path in [("pregunta", route.req),
+                       *((f"resposta mòdul {a}", r) for a, r in route.rsp.items())]:
+        attr = "req" if kind == "pregunta" else "rsp"
+        for a, b in zip(path, path[1:]):
+            fa, fb = getattr(by_name[a], attr), getattr(by_name[b], attr)
+            d = [(fb[s].t0 - fa[s].t0) * 1e6 for s in fa.keys() & fb.keys()]
+            hops.append({"kind": kind, "from": a, "to": b,
+                         "delay_us": _spread(d) if d else None})
+
+    enables = {}
+    for n, s in signals.items():
+        if n.upper().endswith(".DE"):
+            prefix = n[:-3]
+            enables[n] = _enable(n, s, by_name.get(prefix + ".DI"),
+                                 by_name.get(prefix + ".RO"), de_active_low)
+
+    lost = Counter(_where_lost(p, by_name, route) for p in trace if p["status"] != "ok")
+    return dict(
+        baud=baud, polls=len(trace), answered=len(answered),
+        route=dict(req=route.req, rsp={str(a): r for a, r in route.rsp.items()}),
+        points=out_points, hops=hops, enables=enables,
+        lost=dict(lost.most_common())), route
+
+
+# ------------------------------------------------------------------ text
+def _us(d: dict[str, float] | None) -> str:
+    return "-" if d is None else f"{d['p50']:.2f} µs (min {d['min']:.2f}, max {d['max']:.2f})"
+
+
+def report_lines(r: dict[str, Any]) -> list[str]:
+    """Resum en text d'una velocitat (val per al terminal i per al .md)."""
+    failed = r["polls"] - r["answered"]
+    out = [f"### {r['baud']} bps", "",
+           f"- Interrogacions: {r['polls']}, sense resposta bona: **{failed}**"]
+    for where, n in r["lost"].items():
+        out.append(f"  - {n} × {where}")
+    for name, p in r["points"].items():
+        if not p["activity"]:
+            out.append(f"- **{name}**: cap canvi de nivell. Punta mal posada o pin sense senyal?")
+            continue
+        seen = [f"{title} {d['seen']}" + (f"/{d['expected']}" if d["expected"] else "")
+                for title, d in (("preguntes", p["req"]), ("respostes", p["rsp"]))
+                if d["seen"] or d["expected"]]
+        out.append(f"- **{name}**: " + (", ".join(seen) or "cap trama del test")
+                   + (" · senyal invertit" if p["inverted"] else "")
+                   + (f" · {p['framing']} bytes amb el bit de stop malament" if p["framing"]
+                      else ""))
+        for title, d in (("preguntes", p["req"]), ("respostes", p["rsp"])):
+            if d["bits"]:
+                b = d["bits"]
+                out.append(f"  - {title}: velocitat real {b['baud']:.0f} bps "
+                           f"({100 * (b['baud'] / r['baud'] - 1):+.2f}%), zeros "
+                           f"{b['skew_pct']:+.1f}% d'un bit, pitjor flanc {b['worst_pct']:.1f}%")
+        if not p["req"]["bits"] and not p["rsp"]["bits"] and p["baud_seen"]:
+            out.append(f"  - els flancs van a uns {p['baud_seen']:.0f} bps "
+                       f"({100 * (p['baud_seen'] / r['baud'] - 1):+.1f}%)")
+    for h in r["hops"]:
+        out.append(f"- {h['kind']}, de {h['from']} a {h['to']}: {_us(h['delay_us'])}")
+    for name, e in r["enables"].items():
+        if e["hold_us"] is None:
+            out.append(f"- **{name}**: {e['activations']} activacions; no s'ha pogut mesurar "
+                       f"(cal veure trames bones al DI del mateix convertidor)")
+            continue
+        out.append(f"- **{name}** deixa anar el bus {_us(e['hold_us'])} després de l'últim bit; "
+                   f"s'habilita {_us(e['lead_us'])} abans del primer")
+        if e["free_us"]:
+            out.append(f"  - des que deixa anar fins que l'altre parla: {_us(e['free_us'])}")
+        for key, text in (("overlaps", "cops l'altre ja parlava i encara no l'havia deixat anar"),
+                          ("cut", "trames tallades: es deshabilita abans d'acabar"),
+                          ("uncovered", "trames al DI amb el driver deshabilitat")):
+            if e[key]:
+                out.append(f"  - **{e[key]}** {text}")
+    out.append("")
+    return out
