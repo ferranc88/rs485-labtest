@@ -88,3 +88,17 @@ def test_analyzers_go_on_data_signals_at_the_right_speed():
                       {"Input Channel": 3, "Bit Rate (Bits/s)": 230400,
                        "Stop Bits": "2 Stop Bits"}),
                      (FRAMES, "C.RO trames", "C.RO bytes")]
+
+
+def test_only_the_last_recordings_stay_open():
+    from rs485_labtest.logic2 import KEEP_TABS, Logic2Window
+
+    w = Logic2Window.__new__(Logic2Window)
+    w.tabs, closed, now = [], [], {}
+    w._js = lambda e: f"Logic 2 [Logic 8 - Connected] [Session {now['n']}]"
+    w._click = lambda e: closed.append(e.split('==="')[1].split('"')[0]) or True
+    for n in (1, 2, 2, 3, 4, 5, 6, 7):               # la 2, gravada dos cops
+        now["n"] = n
+        w._remember_tab()
+    assert closed == ["Session 1", "Session 2"]
+    assert w.tabs == [f"Session {n}" for n in range(3, 3 + KEEP_TABS)]

@@ -24,6 +24,7 @@ DEBUG_PORT = 9223                  # nomes escolta a 127.0.0.1
 OPTIONS = ("--automation", "--ozone-platform=x11", "--ignore-gpu-blocklist",
            f"--remote-debugging-port={DEBUG_PORT}")
 EXTENSION = str(Path(__file__).with_name("logic2_ext"))
+KEEP_TABS = 5                      # gravacions que es queden obertes per tornar-hi
 FRAMES = "Trames rs485-labtest"    # el nostre analitzador (logic2_ext)
 
 
@@ -172,6 +173,7 @@ class Logic2Window:
         self._ws: Any = websocket.create_connection(url, timeout=10, suppress_origin=True)
         self._n = 0
         self.view_ms = view_ms
+        self.tabs: list[str] = []   # les nostres gravacions, de mes vella a mes nova
 
     def _cdp(self, method: str, **params: Any) -> dict[str, Any]:
         self._n += 1
@@ -191,18 +193,40 @@ class Logic2Window:
 
     def _press(self, want: bool) -> bool:
         if self.recording() != want:
-            box = self._js(f"(()=>{{const r=document.querySelector('{self.BUTTON}')"
-                           f".getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
-            for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-                moved = kind == "mouseMoved"
-                self._cdp("Input.dispatchMouseEvent", type=kind, x=box[0], y=box[1],
-                          button="none" if moved else "left", clickCount=0 if moved else 1)
+            self._click(f"document.querySelector('{self.BUTTON}')")
         t_end = time.monotonic() + 5
         while time.monotonic() < t_end:
             if self.recording() == want:
                 return True
             time.sleep(0.1)
         return False
+
+    def _click(self, element: str) -> bool:
+        """Clica al mig d'un element de la pagina (una expressio JavaScript)."""
+        box = self._js(f"(()=>{{const e={element};if(!e)return null;const r="
+                       f"e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+        if not box:
+            return False
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            moved = kind == "mouseMoved"
+            self._cdp("Input.dispatchMouseEvent", type=kind, x=box[0], y=box[1],
+                      button="none" if moved else "left", clickCount=0 if moved else 1)
+        return True
+
+    def _remember_tab(self) -> None:
+        """Apunta la pestanya que grava i tanca les nostres mes velles.
+
+        Cada una ocupa desenes de MB: donant voltes sense final omplirien la memoria.
+        """
+        found = re.search(r"\[(Session \d+)\]", self._js("document.title") or "")
+        if not found or found[1] in self.tabs:
+            return
+        self.tabs.append(found[1])
+        while len(self.tabs) > KEEP_TABS:
+            name = json.dumps(self.tabs.pop(0))
+            self._click("(()=>{const e=[...document.querySelectorAll('[class*=\"staticName\"]')]"
+                        f".find(e=>e.textContent.trim()==={name});"
+                        "return e&&e.closest('[class*=\"tab-\"]')?.querySelector('svg')})()")
 
     def width_ms(self) -> float | None:
         """Quant de temps es veu a la pantalla (ho diu la barra de sota)."""
@@ -226,7 +250,10 @@ class Logic2Window:
         """Grava en directe a la pestanya que hi ha davant. False si no s'ha pogut."""
         try:
             self.zoom()
-            return self._press(True)
+            started = self._press(True)
+            if started:
+                self._remember_tab()
+            return started
         except Exception:           # la finestra es per mirar: el test ha de continuar
             return False
 

@@ -8,6 +8,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-21
+
+### Fixed
+- Al Logic 2 es queden obertes les 5 últimes gravacions i les velles es tanquen: en
+  una corrida sense final haurien omplert la memòria.
+
 ## [0.10.0] - 2026-12-21
 
 ### Added
