@@ -455,18 +455,16 @@ def test_a_pause_much_longer_than_requested_is_reported():
 
 def test_messages_sent_while_the_capture_starts_or_stops_are_not_lost():
     """Cas real: el Logic 2 encara engegava i en faltaven 5 del principi."""
-    sc = Scene()
-    for k, p in enumerate(sc.trace):
-        p["t"] = 100 + k * 0.016
-    r, _ = analyze(sc.signals(lost_req=(0, 1, 2, 3, 4, 39)), sc.trace, 115200)
-    assert (r["generated"]["req"]["seen"], r["generated"]["req"]["expected"]) == (34, 34)
-    # un forat enmig si que es una perdua, i un tros llarg al principi tambe
-    sc = Scene()
-    for k, p in enumerate(sc.trace):
-        p["t"] = 100 + k * 0.016
-    r, _ = analyze(sc.signals(lost_req=(20,)), sc.trace, 115200)
-    assert (r["generated"]["req"]["seen"], r["generated"]["req"]["expected"]) == (39, 40)
-    for k, p in enumerate(sc.trace):
-        p["t"] = 100 + k * 0.2
-    r, _ = analyze(sc.signals(lost_req=range(10)), sc.trace, 115200)
-    assert r["generated"]["req"]["expected"] == 40
+    def count(missing, period=0.016):
+        sc = Scene()
+        for k, p in enumerate(sc.trace):
+            p["t"] = 100 + k * period
+        sig = sc.signals()                            # els que falten, a la primera punta
+        sig = {"conv1.RO": wave(sc.shift(sc.reqs, 0, missing), 115200),
+               "conv1.DI": sig["conv1.DI"]}
+        req = analyze(sig, sc.trace, 115200)[0]["generated"]["req"]
+        return req["seen"], req["expected"]
+
+    assert count((0, 1, 2, 3, 4, 39)) == (34, 34)
+    assert count((20,)) == (39, 40)                   # un forat enmig si que es una perdua
+    assert count(range(10), period=0.2) == (30, 40)   # i un tros llarg al principi, tambe
