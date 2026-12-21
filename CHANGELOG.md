@@ -8,6 +8,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-21
+
+### Fixed
+- Amb estones molt curtes, el Logic 2 es podia quedar gravant i bloquejar les
+  velocitats següents. Ara s'insisteix fins que s'atura i es comprova abans de cada una.
+
 ## [0.10.1] - 2026-12-21
 
 ### Fixed

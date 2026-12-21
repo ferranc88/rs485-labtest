@@ -191,12 +191,24 @@ def test_with_logic2_each_step_is_measured_and_then_recorded_live(tmp_path, monk
         v.close()
     assert probe.bitrate == 115200 and wire["ok"]
     if works:                                    # una captura de mesura, i en directe
-        assert probe.captures == 1 and window.log == ["grava", "atura"]
+        assert probe.captures == 1 and window.log == ["atura", "grava", "atura"]
     else:                                        # si la finestra falla, es mesura igual
         assert probe.captures > 1
 
 
 # ------------------------------------------------------------------ CLI
+def test_a_step_shorter_than_the_measure_does_not_start_a_recording(tmp_path):
+    m = BusMaster(PacedBus(1), [1], seed=1, timeout=0.03, revert_s=0.3)
+    window = FakeWindow()
+    v = StepVerifier(FakeSaleae(m), m, str(tmp_path), window=window)
+    try:
+        with v.around(dict(stage="genera", value=115200, unit="bps", baud=115200)):
+            m.run_traffic(lambda k: (4, 8), 0, 0, 0.5)
+    finally:
+        v.close()
+    assert window.log == ["atura"]
+
+
 def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
     bus = PacedBus(2)
 

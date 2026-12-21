@@ -102,3 +102,13 @@ def test_only_the_last_recordings_stay_open():
         w._remember_tab()
     assert closed == ["Session 1", "Session 2"]
     assert w.tabs == [f"Session {n}" for n in range(3, 3 + KEEP_TABS)]
+
+
+def test_the_button_is_pressed_until_it_obeys():
+    from rs485_labtest.logic2 import Logic2Window
+
+    w = Logic2Window.__new__(Logic2Window)
+    clicks = []
+    w.recording = lambda: len(clicks) < 2            # no fa cas fins al segon clic
+    w._click = lambda e: clicks.append(1) or True
+    assert w.stop() is True and len(clicks) == 2

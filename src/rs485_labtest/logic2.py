@@ -192,14 +192,18 @@ class Logic2Window:
         return bool(self._js(f"!!document.querySelector('{self.BUTTON} rect')"))
 
     def _press(self, want: bool) -> bool:
-        if self.recording() != want:
-            self._click(f"document.querySelector('{self.BUTTON}')")
-        t_end = time.monotonic() + 5
-        while time.monotonic() < t_end:
+        """Deixa el boto com es vol. Hi insisteix: acabat d'engegar no fa cas."""
+        for _ in range(6):
             if self.recording() == want:
-                return True
-            time.sleep(0.1)
-        return False
+                time.sleep(0.3)                 # que no fos un estat de pas
+                if self.recording() == want:
+                    return True
+                continue
+            self._click(f"document.querySelector('{self.BUTTON}')")
+            t_end = time.monotonic() + 1.5
+            while time.monotonic() < t_end and self.recording() != want:
+                time.sleep(0.1)
+        return self.recording() == want
 
     def _click(self, element: str) -> bool:
         """Clica al mig d'un element de la pagina (una expressio JavaScript)."""
@@ -257,11 +261,11 @@ class Logic2Window:
         except Exception:           # la finestra es per mirar: el test ha de continuar
             return False
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         try:
-            self._press(False)
+            return self._press(False)
         except Exception:
-            pass
+            return False
 
 
 def open_window(port: int) -> tuple[Logic2Window | None, str]:

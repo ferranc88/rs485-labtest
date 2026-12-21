@@ -129,6 +129,8 @@ class StepVerifier:
 
         def record() -> None:
             try:
+                if self.window is not None:
+                    self.window.stop()         # si encara gravava, l'API no podria capturar
                 while not stop.is_set():
                     self.n += 1
                     sub = os.path.join(self.folder, f"{self.n:05d}_{rec['stage']}")
@@ -141,7 +143,8 @@ class StepVerifier:
                         t1 = time.perf_counter()
                     snapshot = list(trace)             # la central hi va afegint
                     self._submit(sub, self._inside(snapshot, t0, t1), step)
-                    if self.window is not None and self.window.record():
+                    # si l'estona ja s'ha acabat, no val la pena engegar res
+                    if self.window is not None and not stop.is_set() and self.window.record():
                         stop.wait()                    # el Logic 2 grava en directe
                         self.window.stop()
                         return
