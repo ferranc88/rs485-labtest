@@ -449,3 +449,29 @@ def test_raw_signal_is_shown_when_nothing_is_recognised():
     sc = Scene()
     r, _ = analyze({"conv.DI": wave([(1e-3, b"\x00\x01\x02")], 9600)}, sc.trace, 115200)
     assert "en brut" in r["waves"][0]["title"]
+
+
+def test_one_sample_spikes_on_the_enable_are_not_activations():
+    sc = Scene()
+    sig = sc.signals(hold=25e-6)
+    de = sig["conv2.DE"]
+    spikes = [t for k in range(30) for t in (1e-4 + k * 1e-5, 1e-4 + k * 1e-5 + 4e-8)]
+    sig["conv2.DE"] = Signal(0, sorted([*spikes, *de.edges]), de.end)
+    r, _ = analyze(sig, sc.trace, 115200)
+    e = r["enables"]["conv2.DE"]
+    assert e["activations"] == 40 and e["glitches"] == 30
+    assert e["hold_us"]["p50"] == pytest.approx(25, abs=0.2)
+
+
+def test_a_fixed_release_timer_is_recognised():
+    sc = Scene()
+    sig = sc.signals()
+    di = sig["conv2.DI"]
+    falls = []
+    for f0, d in sc.shift(sc.reqs, sc.FIBER):
+        last = max(t for t in di.edges if t <= f0 + sc.length(d))
+        falls.append((f0 + 6e-7, last + 100e-6))      # 100 us des de l'ultim canvi
+    sig["conv2.DE"] = spans(falls)
+    r, _ = analyze(sig, sc.trace, 115200)
+    assert r["enables"]["conv2.DE"]["timer_us"]["p50"] == pytest.approx(100, abs=0.2)
+    assert "temporitzador fix: cau sempre 100 µs" in "\n".join(report_lines(r))

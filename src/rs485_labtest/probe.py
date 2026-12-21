@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -28,6 +29,7 @@ from .wire import (
 )
 
 DEFAULT_RATE = 25_000_000          # val per a Logic 8, Pro 8 i Pro 16
+FIND_S = 12.0                      # espera que aparegui el Saleae
 LOGIC2_PORT = 10430                # el del servidor d'automatitzacio del Logic 2
 SAMPLES_PER_BIT = 16               # per sota d'aixo les mesures de temps no valen
 
@@ -98,9 +100,15 @@ class SaleaeProbe:
 
     def _pick_device(self) -> None:
         kinds = self._api.DeviceType
-        found = self._manager.get_devices(include_simulation_devices=self.simulate)
-        usable = [d for d in found if d.is_simulation == self.simulate and d.device_type in
-                  (kinds.LOGIC_8, kinds.LOGIC_PRO_8, kinds.LOGIC_PRO_16)]
+        # acabat d'endollar carrega el firmware i desapareix uns segons de l'USB
+        t_end = time.monotonic() + FIND_S
+        while True:
+            found = self._manager.get_devices(include_simulation_devices=self.simulate)
+            usable = [d for d in found if d.is_simulation == self.simulate and d.device_type in
+                      (kinds.LOGIC_8, kinds.LOGIC_PRO_8, kinds.LOGIC_PRO_16)]
+            if usable or time.monotonic() >= t_end:
+                break
+            time.sleep(0.5)
         if not usable:
             other = ", ".join(d.device_type.name for d in found if not d.is_simulation)
             raise ProbeError(

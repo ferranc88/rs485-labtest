@@ -32,6 +32,7 @@ from .bus import ADDR, OP_POLL, filler
 from .protocol import HDR, HDR_LEN, MAX_PAYLOAD, SOF, T_BUS_REQ, T_BUS_RSP, build_frame, crc16
 
 MAX_MEASURED = 1500                # trames per punt i sentit on es mesuren els bits
+GLITCH_S = 0.2e-6                  # al DE, res de mes curt es un canvi de veritat
 CARRIES = 0.1                      # un punt "porta" un sentit si en veu almenys el 10%
 
 
@@ -58,6 +59,18 @@ class Signal:
         bounds = [0.0, *self.edges, self.end]
         k = max(range(len(bounds) - 1), key=lambda i: bounds[i + 1] - bounds[i])
         return self.before(k)
+
+    def without_glitches(self, shortest: float) -> tuple[Signal, int]:
+        """Treu els polsos mes curts que ``shortest``. Retorna (senyal, quants)."""
+        kept: list[float] = []
+        removed = 0
+        for t in self.edges:
+            if kept and t - kept[-1] < shortest:
+                kept.pop()
+                removed += 1
+            else:
+                kept.append(t)
+        return Signal(self.initial, kept, self.end), removed
 
     def high_spans(self) -> list[tuple[float, float]]:
         out = []
@@ -360,16 +373,17 @@ def _spread(v: list[float]) -> dict[str, float]:
 def _enable(name: str, de: Signal, di: Point | None, ro: Point | None,
             active_low: bool) -> dict[str, Any]:
     """Temps del driver: quan s'habilita i, sobretot, quan deixa anar el bus."""
-    sig = de.inverted() if active_low else de
-    spans = sig.high_spans()
+    clean, glitches = de.without_glitches(GLITCH_S)
+    spans = (clean.inverted() if active_low else clean).high_spans()
     out: dict[str, Any] = dict(activations=len(spans), lead_us=None, hold_us=None,
-                               free_us=None, uncovered=0, cut=0, overlaps=0)
+                               free_us=None, uncovered=0, cut=0, overlaps=0,
+                               glitches=glitches, timer_us=None)
     if di is None:
         return out
     starts = [a for a, _ in spans]
     frames = sorted([*di.req.values(), *di.rsp.values()], key=lambda f: f.t0)
     answers = sorted(f.t0 for f in ([*ro.req.values(), *ro.rsp.values()] if ro else []))
-    lead, hold, free = [], [], []
+    lead, hold, free, timer = [], [], [], []
     for f in frames:
         i = bisect.bisect_right(starts, (f.t0 + f.t1) / 2) - 1
         if i < 0 or spans[i][1] < (f.t0 + f.t1) / 2:
@@ -378,6 +392,9 @@ def _enable(name: str, de: Signal, di: Point | None, ro: Point | None,
         on, off = spans[i]
         lead.append((f.t0 - on) * 1e6)
         hold.append((off - f.t1) * 1e6)
+        last = bisect.bisect_right(di.sig.edges, off) - 1
+        if last >= 0 and off < clean.end:
+            timer.append((off - di.sig.edges[last]) * 1e6)
         bit = (f.t1 - f.t0) / len(f.chars) / 10
         out["cut"] += off < f.t1 - bit              # talla abans del bit de stop
         j = bisect.bisect_left(answers, f.t1)
@@ -386,6 +403,8 @@ def _enable(name: str, de: Signal, di: Point | None, ro: Point | None,
             out["overlaps"] += answers[j] < off
     if lead:
         out.update(lead_us=_spread(lead), hold_us=_spread(hold))
+    if len(timer) >= 3 and max(timer) - min(timer) < 0.05 * statistics.median(timer):
+        out["timer_us"] = _spread(timer)        # sempre el mateix: es un temporitzador
     if free:
         out["free_us"] = _spread(free)
     return out
@@ -670,6 +689,12 @@ def report_lines(r: dict[str, Any]) -> list[str]:
             continue
         out.append(f"- **{name}** deixa anar el bus {_us(e['hold_us'])} després de l'últim bit; "
                    f"s'habilita {_us(e['lead_us'])} abans del primer")
+        if e["timer_us"]:
+            out.append(f"  - és un temporitzador fix: cau sempre {e['timer_us']['p50']:.0f} µs "
+                       f"després de l'últim canvi del DI (control de direcció automàtic)")
+        if e["glitches"]:
+            out.append(f"  - {e['glitches']} paràsits de menys de {GLITCH_S * 1e6:g} µs "
+                       f"descartats: revisa la massa d'aquesta punta")
         if e["free_us"]:
             out.append(f"  - des que deixa anar fins que l'altre parla: {_us(e['free_us'])}")
         for key, text in (("overlaps", "cops l'altre ja parlava i encara no l'havia deixat anar"),

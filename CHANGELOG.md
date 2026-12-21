@@ -8,6 +8,20 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-21
+
+Primeres correccions amb un Saleae real (Logic 8 al convertidor de la central).
+
+### Added
+- El DE diu si cau sempre el mateix temps després de l'últim canvi del DI, és a
+  dir, si la direcció la porta un temporitzador fix.
+
+### Fixed
+- S'espera fins a 12 s que aparegui el Saleae: acabat d'endollar, carrega el
+  firmware i desapareix uns segons de l'USB.
+- Els polsos de menys de 0,2 µs al DE són paràsits de la punta i ja no compten
+  com a activacions; se'n diu quants n'hi ha.
+
 ## [0.7.1] - 2026-12-21
 
 ### Added
