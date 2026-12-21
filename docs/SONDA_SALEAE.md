@@ -123,9 +123,10 @@ rs485-labtest bus --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
   no quadra: «la central diu 307200 bps i al cable van a 230400», «la pausa havia
   de ser d'almenys 1 ms i al cable n'hi ha de 0,4 ms», «12 respostes que el test
   dona per perdudes sí que arriben senceres al cable»…
-- **Panell en directe** en una finestra a part, amb la velocitat real a cada
-  moment. S'obre sol si el PC té l'escriptori obert; si no (per SSH), en un altre
-  terminal:
+- **Panell en directe**, amb la velocitat real a cada moment. Si llances el test
+  dins de `tmux` (`tmux new -A -s feina`), el terminal es parteix: el test a
+  l'esquerra i el Saleae a la dreta. Si no, s'obre en una finestra, i si no hi ha
+  escriptori (per SSH), el pots obrir en un altre terminal:
   ```bash
   rs485-labtest saleae-panell
   ```
@@ -136,6 +137,23 @@ rs485-labtest bus --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
   «aquí hi ha dades», però massa juntes per distingir els bits a aquella escala.
 - L'informe porta la taula **«el que diu el test i el que hi ha al cable»**.
   Només es desen les captures que no coincideixen.
+
+### Una estona a cada velocitat (mode `genera`)
+
+Per mirar el senyal amb calma. Parla amb un mòdul i amb l'altre, per torns, el
+temps que diguis a cada velocitat. **No s'atura si falla**: precisament és el que
+es vol veure.
+
+```bash
+rs485-labtest genera --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
+    --bauds 57600 115200 230400 307200 --seconds 60 \
+    --ch 0=conv.DI 1=conv.DE 2=conv.RO --loop
+```
+
+El panell diu a quina velocitat és, quant li queda i quina és la real. En acabar
+(o amb Ctrl-C) surt una taula amb el que ha contestat cada mòdul i a quina
+velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un parell
+de segons sense senyal entre l'una i l'altra).
 
 ### Veure-ho també al Logic 2
 

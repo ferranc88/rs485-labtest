@@ -1,3 +1,3 @@
 """rs485-labtest: bateria d'estres laboratory-grade per a links RS-485 half-duplex."""
 
-__version__ = "0.7.3"
+__version__ = "0.8.0"

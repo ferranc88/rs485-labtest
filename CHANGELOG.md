@@ -8,6 +8,18 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
+### Added
+- **Mode `genera`**: comunicació amb un mòdul i l'altre, per torns, `--seconds`
+  segons a cada velocitat (`--bauds`), sense aturar-se si falla, i en bucle amb
+  `--loop`. Amb `--ch`, el panell del Saleae ho ensenya en directe: velocitat
+  actual, temps que queda, velocitat real i senyal. Al final, taula de qui
+  contesta a cada velocitat i a quina velocitat parla de debò. També al wizard.
+- **Pantalla partida**: dins de `tmux`, el test queda a l'esquerra i el panell del
+  Saleae a la dreta, sense obrir cap finestra. Cada senyal surt amb el nom, el
+  color, què és i què s'hi ha mesurat, i el dibuix s'adapta a l'amplada.
+
 ## [0.7.3] - 2026-12-21
 
 ### Fixed

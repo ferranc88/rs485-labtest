@@ -107,6 +107,7 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `compare` | compara dues corrides (p.ex. cobre vs fibra) i marca les regressions |
 | `cobre-fibra` | campanya: bateria en coure, canvi als mediaconverters, la mateixa en fibra i comparació automàtica |
 | `bus` | una central i N mòduls al mateix bus: imita una instal·lació d'intrusió (SPC, Galaxy...) i l'empeny fins que peta |
+| `genera` | parla amb els mòduls una estona a cada velocitat, sense aturar-se si falla, per veure el senyal en directe amb el Saleae |
 | `sonda` | captura els pins del driver (DI, DE, RO) amb un Saleae i els compara amb el que s'ha generat: [docs/SONDA_SALEAE.md](docs/SONDA_SALEAE.md) |
 
 Per validar mediaconverters (cobre → fibra → comparar), segueix

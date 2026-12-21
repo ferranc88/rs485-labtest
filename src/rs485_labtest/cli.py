@@ -112,7 +112,7 @@ def _battery_opts(p: argparse.ArgumentParser) -> None:
 def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
     """Opcions del Saleae, compartides per 'sonda' i per 'bus' verificat."""
     p.add_argument("--ch", nargs="+", metavar="N=PUNT",
-                   help=("verifica cada esglao amb un Saleae. " if verify else "")
+                   help=("captura mentre corre, amb un Saleae. " if verify else "")
                    + "On va cada punta: canal=convertidor.PIN amb PIN = DI, RO o DE "
                      "(DE i RE units, un sol canal); p.ex. 0=conv.DI 1=conv.DE 2=conv.RO")
     p.add_argument("--sample-rate", type=int, default=25_000_000,
@@ -130,7 +130,7 @@ def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
         p.add_argument("--saleae-chunk", type=float, default=2.0, metavar="S",
                        help="segons de cada captura en directe (per defecte %(default)s)")
         p.add_argument("--no-panel", action="store_true",
-                       help="no obris el panell del Saleae en una finestra a part")
+                       help="no obris el panell del Saleae al costat (tmux) ni en una finestra")
         p.add_argument("--keep-captures", action="store_true",
                        help="desa tambe les captures dels esglaons que coincideixen")
 
@@ -272,6 +272,28 @@ def build_parser() -> argparse.ArgumentParser:
     pbus.add_argument("--notify", choices=["auto", "telegram", "off"], default="auto",
                       help="resum per Telegram en acabar")
     _saleae_opts(pbus, verify=True)
+
+    pgn = sub.add_parser("genera",
+                         help="genera comunicacio amb els moduls una estona a cada "
+                              "velocitat, sense aturar-se si falla, per veure-ho en "
+                              "directe amb el Saleae")
+    pgn.add_argument("--port", required=True, help="port que fa de central")
+    pgn.add_argument("--slave-ports", nargs="+", required=True, metavar="PORT",
+                     help="un port per modul (com al mode bus)")
+    pgn.add_argument("--bauds", type=int, nargs="+", default=None,
+                     help="velocitats, en ordre; la primera ha d'anar be (per defecte "
+                          "57600 115200 230400 307200 460800)")
+    pgn.add_argument("--seconds", type=float, default=30.0,
+                     help="segons a cada velocitat (per defecte %(default)s)")
+    pgn.add_argument("--loop", action="store_true",
+                     help="en acabar torna a comencar, fins que l'aturis amb Ctrl-C")
+    pgn.add_argument("--install", choices=list(INSTALLS), default="generic",
+                     help="format i pauses del transit (per defecte generic)")
+    pgn.add_argument("--parity", choices=["N", "E", "O"], default=None)
+    pgn.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=None)
+    pgn.add_argument("--label", default="")
+    pgn.add_argument("--outdir", default="results")
+    _saleae_opts(pgn, verify=True)
 
     psn = sub.add_parser("sonda",
                          help="captura els pins del driver amb un Saleae mentre corre el "
@@ -649,6 +671,69 @@ def _run_sonda(args: argparse.Namespace) -> None:
     print(f"\nInforme: {analyze_folder(folder)}\nCaptures: {folder}")
 
 
+def _run_genera(args: argparse.Namespace) -> None:
+    """Comunicacio sostinguda a cada velocitat, amb el panell del Saleae al davant."""
+    import copy
+
+    from .generate import DEFAULT_BAUDS, generate, table
+    from .probe import ProbeError, SaleaeProbe, parse_channels
+    from .saleae_live import StepVerifier, open_panel
+
+    inst = INSTALLS[args.install]
+    args.parity = args.parity or inst.parity
+    args.stopbits = args.stopbits or inst.stopbits
+    bauds = list(dict.fromkeys(args.bauds or DEFAULT_BAUDS))
+    names = dict(enumerate(_bus_ports(args.port, args.slave_ports), 1))
+    label = args.label or "genera"
+    base = os.path.join(args.outdir, f"genera_{label}_{_stamp()}")
+    os.makedirs(args.outdir, exist_ok=True)
+
+    print(f"\n=== GENERADOR === {args.seconds:g} s a cada velocitat: "
+          + ", ".join(str(b) for b in bauds) + " bps"
+          + (" · sense final (Ctrl-C per aturar)" if args.loop else ""))
+    print(f"  central   {args.port}")
+    for a, p in names.items():
+        print(f"  modul {a:>2}  {p}")
+
+    @contextmanager
+    def session(baud: int) -> Iterator[BusMaster]:
+        s = copy.copy(args)
+        s.baud = baud
+        with _bus_session(s, names, 0) as (master, _slaves):
+            yield master
+
+    with ExitStack() as stack:
+        verifier = None
+        if args.ch:
+            try:
+                channels = parse_channels(args.ch)
+                probe = stack.enter_context(SaleaeProbe(
+                    channels, args.sample_rate, args.threshold, args.simulate, args.logic2))
+            except (ValueError, ProbeError) as exc:
+                sys.exit(f"[genera] Saleae: {exc}")
+            verifier = stack.enter_context(closing(StepVerifier(
+                probe, None, base + "_saleae", args.parity, args.stopbits,
+                args.de_active_low, args.saleae_chunk, args.keep_captures)))
+            shown = "" if args.no_panel else open_panel(base + "_saleae")
+            print(f"  Saleae    {probe.model} · "
+                  + ", ".join(f"{i}={n}" for i, n in channels.items()))
+            print("  Panell    " + (shown if shown else
+                                    "per veure'l, en un altre terminal:  "
+                                    "rs485-labtest saleae-panell"))
+        rows = generate(session, bauds, args.seconds, inst, verifier, args.loop)
+
+    lines = table(rows, names)
+    with open(base + ".md", "w", encoding="utf-8") as f:
+        f.write("\n".join([f"# Generador: {label}", "",
+                           f"- **Central:** {args.port}",
+                           *(f"- **Mòdul {a}:** {p}" for a, p in names.items()),
+                           f"- **Temps a cada velocitat:** {args.seconds:g} s", "",
+                           *lines, ""]))
+    print("\n=== RESULTAT ===")
+    print("\n".join(lines))
+    print(f"\nInforme: {base}.md")
+
+
 def _run_bus(args: argparse.Namespace) -> None:
     """Una central i N moduls en aquest PC: simula, empeny i informa."""
     import random
@@ -710,13 +795,13 @@ def _run_bus(args: argparse.Namespace) -> None:
     with probe_stack, _bus_session(args, names, seed) as (master, slaves):
         verifier = None
         if probe is not None:
-            from .saleae_live import StepVerifier, open_panel_window
+            from .saleae_live import StepVerifier, open_panel
             live_dir = laps_path[:-len("_voltes.jsonl")] + "_saleae"
             verifier = probe_stack.enter_context(closing(StepVerifier(
                 probe, master, live_dir, args.parity, args.stopbits, args.de_active_low,
                 args.saleae_chunk, args.keep_captures)))
-            shown = not args.no_panel and open_panel_window(live_dir)
-            print("  Panell    " + ("obert en una finestra a part" if shown else
+            shown = "" if args.no_panel else open_panel(live_dir)
+            print("  Panell    " + (shown if shown else
                                     "per veure'l, en un altre terminal:  "
                                     "rs485-labtest saleae-panell"))
         opts = Options(nominal_s=args.nominal, step_s=args.duration,
@@ -837,6 +922,8 @@ def _dispatch(args: argparse.Namespace) -> None:
         _run_bus(args)
     elif args.mode == "sonda":
         _run_sonda(args)
+    elif args.mode == "genera":
+        _run_genera(args)
     elif args.mode == "slave" and getattr(args, "addr", None) is not None:
         if not 1 <= args.addr <= 254:               # 255 es la difusio
             sys.exit("[slave] --addr ha d'estar entre 1 i 254")

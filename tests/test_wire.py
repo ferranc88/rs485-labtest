@@ -426,14 +426,17 @@ def test_strip_draws_levels_edges_and_busy_parts():
 
 
 def test_waveforms_show_the_exchange_the_first_byte_and_the_release():
+    from rs485_labtest.wire import wave_rows
+
     sc = Scene()
     r, _ = analyze(sc.signals(hold=25e-6), sc.trace, 115200)
     titles = [w["title"] for w in r["waves"]]
     assert titles[0].startswith("intercanvi sencer amb el mòdul 1")
     assert "0xA5" in titles[1] and titles[2] == "conv2.DE deixant anar el bus"
-    assert set(r["waves"][0]["rows"]) == set(sc.signals())
+    assert set(r["waves"][0]["signals"]) == set(sc.signals())
     # 0xA5 = 1010 0101: start a 0, i despres 1 0 1 0 0 1 0 1 i stop
-    top, _ = r["waves"][1]["rows"]["conv1.RO"]
+    assert len(wave_rows(r["waves"][1], 50)["conv1.RO"][0]) == 50     # a mida
+    top, _ = wave_rows(r["waves"][1])["conv1.RO"]
     bits = "".join("1" if top[round((i + 1.5) * len(top) / 12)] == "─" else "0"
                    for i in range(10))
     assert bits == "0101001011"

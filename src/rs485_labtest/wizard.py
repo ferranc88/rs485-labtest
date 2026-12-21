@@ -28,7 +28,7 @@ from .interfaces import (
 )
 from .transport import real_ports
 
-_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra", "bus", "sonda")
+_MODES = ("duo", "battery", "slave", "margin", "cobre-fibra", "bus", "sonda", "genera")
 _LIVE = ("auto", "rich", "plain")
 _PROFILES = ("smoke", "standard", "soak", "endurance")
 
@@ -204,6 +204,19 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.check = ns.simulate = False
         ns.logic2 = bool(answers.get("logic2", False))
         ns.replay = None
+    elif mode == "genera":
+        ns.slave_ports = list(answers["slave_ports"])
+        ns.install = answers.get("install", "generic")
+        ns.bauds = list(answers.get("bauds") or []) or None
+        ns.parity = ns.stopbits = None                   # els de la instal.lacio
+        ns.seconds = float(answers.get("seconds", 30.0))
+        ns.loop = bool(answers.get("loop", False))
+        ns.ch = list(answers.get("ch") or []) or None
+        ns.sample_rate = int(answers.get("sample_rate", 25_000_000))
+        ns.threshold = float(answers.get("threshold", 3.3))
+        ns.saleae_chunk = float(answers.get("saleae_chunk", 2.0))
+        ns.logic2 = bool(answers.get("logic2", False))
+        ns.de_active_low = ns.simulate = ns.no_panel = ns.keep_captures = False
     return mode, ns
 
 
@@ -408,6 +421,32 @@ def _ask_sonda(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cov
     answers["notes"] = Prompt.ask("Notes de l'operador", default="")
 
 
+def _ask_genera(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
+    """Preguntes propies del mode genera."""
+    from rich.prompt import Confirm, FloatPrompt, IntPrompt, Prompt
+
+    answers["port"] = _ask_port(console, "Port que fa de CENTRAL")
+    n = IntPrompt.ask("Quants mòduls (slaves) hi ha?", default=2)
+    answers["slave_ports"] = [_ask_port(console, f"Port del mòdul {i}")
+                              for i in range(1, n + 1)]
+    _explain(console,
+             "En l'ordre en que les escriguis. La primera ha de ser una que vagi be. "
+             "Millor estandard: hi ha adaptadors que a les altres no fan la que es demana.")
+    while True:
+        try:
+            answers["bauds"] = parse_baud_list(Prompt.ask(
+                "Velocitats", default="57600 115200 230400 307200 460800"))
+            break
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+    answers["seconds"] = FloatPrompt.ask("Segons a cada velocitat", default=30.0)
+    answers["loop"] = Confirm.ask("En acabar, torno a començar?", default=False)
+    if Confirm.ask("Veure el senyal en directe amb el Saleae?", default=True):
+        answers["ch"] = _ask_channels(console, "0=conv.DI 1=conv.DE 2=conv.RO")
+        answers["logic2"] = _ask_logic2(console)
+    answers["label"] = Prompt.ask("Etiqueta", default="")
+
+
 def _ask_notify(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
 
     from rich.prompt import Confirm
@@ -499,15 +538,19 @@ def run_wizard() -> tuple[str, argparse.Namespace]:  # pragma: no cover - intera
              "mediaconverters, la mateixa en fibra, i ho compara sol.",
              "bus = una central i N moduls al mateix bus: imita una instal.lacio "
              "d'intrusio i l'empeny fins que peta.",
+             "genera = parla amb els moduls una estona a cada velocitat, sense aturar-se "
+             "si falla, per veure el senyal en directe amb el Saleae.",
              "sonda = captura els pins del driver amb un Saleae i els compara amb "
              "el que s'ha generat.")
     answers["mode"] = Prompt.ask(
         "Mode", choices=list(_MODES), default="duo")
 
-    if answers["mode"] in ("bus", "sonda"):
+    if answers["mode"] in ("bus", "sonda", "genera"):
         if answers["mode"] == "bus":
             _ask_bus(console, answers)
             _ask_notify(console, answers)
+        elif answers["mode"] == "genera":
+            _ask_genera(console, answers)
         else:
             _ask_sonda(console, answers)
         mode, ns = build_namespace(answers)
@@ -677,6 +720,16 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                             border_style="bright_cyan", title_align="left"))
         return
 
+    if mode == "genera":
+        lines = ["[bold]mode[/] genera (comunicació sostinguda)",
+                 f"[bold]central[/] {ns.port}",
+                 *(f"[bold]mòdul {i}[/] {p}" for i, p in enumerate(ns.slave_ports, 1)),
+                 f"[bold]velocitats[/] {ns.bauds} · {ns.seconds:g} s cadascuna"
+                 + (" · sense final" if ns.loop else ""),
+                 "[bold]Saleae[/] " + ("  ".join(ns.ch) if ns.ch else "no")]
+        console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
+                            border_style="bright_cyan", title_align="left"))
+        return
     if mode == "sonda":
         lines = ["[bold]mode[/] sonda (Saleae)",
                  "[bold]puntes[/] " + "  ".join(ns.ch),

@@ -253,3 +253,48 @@ def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
     assert "El que diu el test i el que hi ha al cable" in md
     assert json.load(open(glob.glob(str(tmp_path / "*_saleae" / LIVE_FILE))[0],
                           encoding="utf-8"))["finished"]
+
+
+def test_half_screen_panel_fits_and_names_every_signal():
+    """Mitja pantalla del laboratori: 91 columnes i 44 files."""
+    from rs485_labtest.wire import analyze
+
+    sc = Scene(n=20)
+    sig = sc.signals(hold=22e-6)
+    r, _ = analyze({f"conv1.{p}": sig[f"conv2.{p}"] for p in ("DE", "DI", "RO")}, sc.trace,
+                   115200)
+    data = dict(LIVE, ok=True, notes=[], waves=r["waves"], generated=r["generated"],
+                points={n: dict(req=p["req"]["seen"], rsp=p["rsp"]["seen"], skew=0.1,
+                                baud_req=(p["req"]["bits"] or {}).get("baud"),
+                                baud_rsp=(p["rsp"]["bits"] or {}).get("baud"),
+                                activity=p["activity"]) for n, p in r["points"].items()},
+                enables=r["enables"])
+    con = Console(width=91, height=44, record=True, file=io.StringIO())
+    con.print(panel(data, 101.0, height=44, width=91))
+    lines = con.export_text().rstrip().splitlines()
+    text = "\n".join(lines)
+    assert len(lines) <= 44 and max(map(len, lines)) <= 91
+    assert "conv1.DI   entra al driver · 20 preguntes · 1152" in text
+    assert "conv1.RO   surt del receptor · 20 respostes" in text
+    assert "a dalt parla, a baix escolta · deixa anar en 22.0 µs" in text
+    assert "intercanvi sencer" in text and "0xA5" in text
+
+
+def test_inside_tmux_the_panel_goes_to_the_right_half(monkeypatch):
+    from rs485_labtest import saleae_live
+
+    calls = []
+
+    def run(cmd, **k):
+        calls.append(cmd[1:])
+        out = {"list-panes": "%1 \n%7 1\n", "split-window": "%9\n"}.get(cmd[1], "")
+        return type("R", (), {"stdout": out})()
+
+    monkeypatch.setenv("TMUX", "x")
+    monkeypatch.setenv("TMUX_PANE", "%1")
+    monkeypatch.setattr(saleae_live.subprocess, "run", run)
+    assert "dreta" in saleae_live.open_panel("carpeta")
+    assert ["kill-pane", "-t", "%7"] in calls              # el d'abans
+    split = next(c for c in calls if c[0] == "split-window")
+    assert "-h" in split and "50%" in split and "saleae-panell" in split[-1]
+    assert ["set-option", "-p", "-t", "%9", "@saleae", "1"] in calls

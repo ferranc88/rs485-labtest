@@ -547,14 +547,24 @@ def strip(sig: Signal, t0: float, t1: float, cols: int = WAVE_COLS) -> tuple[str
     return "".join(top), "".join(bottom)
 
 
+def wave_rows(wave: dict[str, Any], cols: int = WAVE_COLS) -> dict[str, tuple[str, str]]:
+    """Les dues files de text de cada senyal d'un tros de ``waveforms``."""
+    return {n: strip(Signal(level, edges, wave["us"]), 0.0, wave["us"], cols)
+            for n, (level, edges) in wave["signals"].items()}
+
+
 def waveforms(signals: dict[str, Signal], points: list[Point],
               trace: list[dict[str, Any]], baud: float) -> list[dict[str, Any]]:
     """Trossos de senyal per ensenyar: un intercanvi, el primer byte i el DE."""
     bit = 1.0 / baud
 
     def draw(title: str, t0: float, t1: float) -> dict[str, Any]:
-        return dict(title=title, us=(t1 - t0) * 1e6,
-                    rows={n: strip(s, t0, t1) for n, s in signals.items()})
+        # es guarden els flancs i no el dibuix: aixi s'adapta a l'amplada de la pantalla
+        cut = {}
+        for n, s in signals.items():
+            a, b = bisect.bisect_right(s.edges, t0), bisect.bisect_right(s.edges, t1)
+            cut[n] = [s.before(a), [round((t - t0) * 1e6, 3) for t in s.edges[a:b]]]
+        return dict(title=title, us=(t1 - t0) * 1e6, signals=cut)
 
     # si n'hi ha cap de fallada, val mes ensenyar aquella
     order = sorted(trace[-200:], key=lambda p: p["status"] == "ok")
@@ -633,6 +643,21 @@ def verdict(r: dict[str, Any], baud: int, gap_ms: float, tolerance_pct: float = 
                                            ("uncovered", "trames amb el driver apagat"))
                 if e[k]))
     return not notes, notes
+
+
+def cable_speeds(wire: dict[str, Any], baud: int) -> str:
+    """Qui parla i a quina velocitat, vist al cable."""
+    g = wire.get("generated")
+    if not g:
+        return "; ".join(wire.get("notes", [])) or "res"
+
+    def speed(x: dict[str, Any] | None) -> str:
+        if not x or not x["baud"]:
+            return "no se la veu"
+        return f"{x['baud']:.0f} bps ({100 * (x['baud'] / baud - 1):+.1f}%)"
+
+    return " · ".join([f"central {speed(g['req'])}",
+                       *(f"mòdul {a} {speed(x)}" for a, x in g["rsp"].items())])
 
 
 def cable_text(r: dict[str, Any]) -> str:

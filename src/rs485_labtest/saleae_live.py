@@ -19,7 +19,10 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import shlex
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -29,7 +32,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from .bus import BusMaster
-from .wire import analyze, cable_text, load_capture, verdict
+from .wire import analyze, cable_text, load_capture, verdict, wave_rows
 
 LIVE_FILE = "live.json"
 HISTORY = 120                       # captures que recorda el panell
@@ -111,7 +114,7 @@ class StepVerifier:
     cop el bus ja ha tornat al baud de partida.
     """
 
-    def __init__(self, probe: Any, master: BusMaster, folder: str, parity: str = "N",
+    def __init__(self, probe: Any, master: BusMaster | None, folder: str, parity: str = "N",
                  stopbits: float = 1, de_active_low: bool = False, chunk_s: float = 2.0,
                  keep: bool = False) -> None:
         self.probe, self.master, self.folder = probe, master, folder
@@ -150,9 +153,12 @@ class StepVerifier:
 
     @contextmanager
     def around(self, rec: dict[str, Any]) -> Iterator[None]:
-        step = dict(stage=rec["stage"], value=rec["value"], unit=rec["unit"],
-                    baud=rec["baud"], gap_ms=rec.get("gap_ms", 0.0))
+        step: dict[str, Any] = dict(
+                    stage=rec["stage"], value=rec["value"], unit=rec["unit"],
+                    baud=rec["baud"], gap_ms=rec.get("gap_ms", 0.0),
+                    **{k: rec[k] for k in ("sequence", "position", "ends") if k in rec})
         trace: list[dict[str, Any]] = []
+        assert self.master is not None
         self.master.trace = trace
         self._step, self._skipped = [], 0
         stop = threading.Event()
@@ -254,38 +260,73 @@ def _span(us: float) -> str:
     return f"{us / 1000:.2f} ms" if us >= 1000 else f"{us:.1f} µs"
 
 
-def wave_lines(waves: list[dict[str, Any]], room: int) -> list[Any]:
-    """Les ones que hi caben en ``room`` files, amb la primera sempre."""
+_COLOUR = {"DI": "bright_cyan", "DE": "bright_yellow", "RO": "bright_green"}
+_WHAT = {"DI": "entra al driver", "RO": "surt del receptor",
+         "DE": "DE/RE: a dalt parla, a baix escolta"}
+
+
+def _colour(name: str) -> str:
+    return _COLOUR.get(name.rpartition(".")[2], "white")
+
+
+def signal_label(name: str, data: dict[str, Any]) -> Any:
+    """Nom de la senyal, que es, i que s'hi ha mesurat."""
     from rich.text import Text
 
-    colours = {"DI": "bright_cyan", "DE": "bright_yellow", "RO": "bright_green"}
-    out: list[Any] = []
-    for i, w in enumerate(waves):
-        need = 2 + 2 * len(w["rows"])
-        if i and need > room:
-            break
-        room -= need
-        width = max((len(n) for n in w["rows"]), default=0)
-        cols = max((len(r[0]) for r in w["rows"].values()), default=0)
-        out.append(Text(f"{w['title']} · {_span(w['us'])} d'ample, "
-                        f"{_span(w['us'] / 10)} per divisió", style="dim"))
-        for name, (top, bottom) in w["rows"].items():
-            style = colours.get(name.rpartition(".")[2], "white")
-            out.append(Text(" " * (width + 1) + top, style=style, no_wrap=True))
-            out.append(Text(f"{name:<{width}} " + bottom, style=style, no_wrap=True))
-        ruler = "".join("┴" if round(c * 10 / cols) != round((c - 1) * 10 / cols) else "─"
-                        for c in range(cols)) if cols else ""
-        out.append(Text(" " * (width + 1) + ruler, style="dim", no_wrap=True))
+    facts = [_WHAT.get(name.rpartition(".")[2], "")]
+    p = (data.get("points") or {}).get(name)
+    e = (data.get("enables") or {}).get(name)
+    if p:
+        facts += [f"{p[k]} {title}" for k, title in (("req", "preguntes"), ("rsp", "respostes"))
+                  if p[k]]
+        baud = p["baud_req"] or p["baud_rsp"]
+        if baud:
+            facts.append(f"{baud:.0f} bps")
+        if p["skew"] is not None:
+            facts.append(f"zeros {p['skew']:+.1f}%")
+        if not p["activity"]:
+            facts.append("SENSE ACTIVITAT")
+    if e and e["hold_us"]:
+        facts.append(f"deixa anar en {e['hold_us']['p50']:.1f} µs")
+    out = Text(no_wrap=True, overflow="ellipsis")
+    out.append(f" {name} ", style=f"bold black on {_colour(name)}")
+    out.append("  " + " · ".join(f for f in facts if f), style=_colour(name))
     return out
 
 
-def panel(data: dict[str, Any] | None, now: float | None = None,
-          height: int = 200) -> Any:
+def wave_lines(data: dict[str, Any], room: int, cols: int) -> list[Any]:
+    """Les ones que hi caben en ``room`` files. A la primera, cada senyal amb el nom."""
+    from rich.text import Text
+
+    out: list[Any] = []
+    for i, w in enumerate(data.get("waves") or []):
+        names = list(w["signals"])
+        need = 2 + (3 if i == 0 else 2) * len(names)
+        if i and need > room:
+            break
+        room -= need
+        pad = max(len(n) for n in names) + 1 if i else 0
+        width = max(20, cols - pad)
+        out.append(Text(f"{w['title']} · {_span(w['us'])} d'ample", style="bold", no_wrap=True,
+                        overflow="ellipsis"))
+        for name, (top, bottom) in wave_rows(w, width).items():
+            if i == 0:
+                out.append(signal_label(name, data))
+            out.append(Text(" " * pad + top, style=_colour(name), no_wrap=True))
+            out.append(Text((f"{name:<{pad}}" if i else "") + bottom, style=_colour(name),
+                            no_wrap=True))
+        ruler = "".join("┴" if round(c * 10 / width) != round((c - 1) * 10 / width) else "─"
+                        for c in range(width))
+        out.append(Text(" " * pad + ruler + "", style="dim", no_wrap=True))
+    return out
+
+
+def panel(data: dict[str, Any] | None, now: float | None = None, height: int = 200,
+          width: int = 110) -> Any:
     """Que es veu al panell, a partir del ``live.json``."""
     from rich import box
     from rich.console import Group
     from rich.panel import Panel
-    from rich.table import Table
 
     if not data:
         return Panel("Esperant la primera captura del Saleae…", title="SALEAE EN DIRECTE",
@@ -294,67 +335,61 @@ def panel(data: dict[str, Any] | None, now: float | None = None,
     step, gen = data["step"], data.get("generated") or {}
     age = now - data["updated"]
     claimed = int(step["baud"])
-    req = gen.get("req") or {}
-    real = req.get("baud")
+    real = (gen.get("req") or {}).get("baud")
     unit = step["unit"]
     value = f"{step['value']:.0f} bps" if unit == "bps" else f"{step['value']:g} {unit}"
     state = ("[bold]ACABAT[/]" if data.get("finished") else
              f"[red]sense dades fa {age:.0f} s[/]" if age > 15 else f"fa {age:.1f} s")
-    head = (f"[bold]SALEAE EN DIRECTE[/]   {step['stage']} {value}   "
-            f"captura {data['chunk']} · {state}"
-            + (f" · temps mirat {100 * data['coverage']:.0f}%" if data.get("coverage") else ""))
 
+    body: list[Any] = [f"{step['stage']} {value} · captura {data['chunk']} · {state}"
+                       + (f" · temps mirat {100 * data['coverage']:.0f}%"
+                          if data.get("coverage") else "")]
+    todo = step.get("sequence")
+    if todo:                                    # mode genera: on som i quant queda
+        left = step["ends"] - now
+        body.append("  ".join(f"[bold black on bright_cyan] {b} [/]" if i == step["position"]
+                              else f"[dim]{b}[/]" for i, b in enumerate(todo))
+                    + (f"   queden [bold]{left:.0f} s[/]"
+                       if left > 0 and not data.get("finished") else ""))
     if real:
         dev = 100 * (real / claimed - 1)
         colour = "bright_green" if abs(dev) <= 1 else "bold red"
-        speed = (f"[bold]VELOCITAT[/]  diem [bold]{claimed}[/] bps  →  al cable "
-                 f"[{colour}]{real:.0f} bps ({dev:+.2f}%)[/]")
+        body.append(f"[bold]VELOCITAT[/]  diem [bold]{claimed}[/] bps  →  al cable "
+                    f"[{colour}]{real:.0f} bps ({dev:+.2f}%)[/]")
     else:
-        speed = (f"[bold]VELOCITAT[/]  diem [bold]{claimed}[/] bps  →  al cable "
-                 f"[yellow]no s'hi veu cap pregunta del test[/]")
-    hist = data.get("history", [])
-    spark = _spark([h["baud"] / h["claimed"] if h.get("baud") else None for h in hist])
-    oks = "".join("[green]●[/]" if h["ok"] else "[red]●[/]" for h in hist[-60:])
-
-    t = Table(box=box.SIMPLE_HEAD, expand=True, header_style="bold")
-    for col in ("punta", "preguntes", "respostes", "velocitat real", "zeros", "canvis"):
-        t.add_column(col, justify="left" if col == "punta" else "right")
-    for name, p in (data.get("points") or {}).items():
-        b = p["baud_req"] or p["baud_rsp"]
-        t.add_row(name, str(p["req"]), str(p["rsp"]),
-                  f"{b:.0f}" if b else "-",
-                  f"{p['skew']:+.1f}%" if p["skew"] is not None else "-",
-                  str(p["activity"]) if p["activity"] else "[red]0[/]")
-    for name, e in (data.get("enables") or {}).items():
-        hold = e["hold_us"]
-        t.add_row(name, "", "", "", "",
-                  f"deixa anar en {hold['p50']:.1f} µs" if hold else "-")
-
+        body.append(f"[bold]VELOCITAT[/]  diem [bold]{claimed}[/] bps  →  al cable "
+                    f"[yellow]no s'hi veu cap pregunta del test[/]")
+    room = max(10, width - 18)
+    hist = data.get("history", [])[-room:]
+    spark = _spark([h["baud"] / h["claimed"] if h.get("baud") else None for h in hist], room)
+    body.append(f"[dim]real/dita [/][cyan]{spark}[/]")
+    body.append("[dim]captures  [/]" + "".join("[green]●[/]" if h["ok"] else "[red]●[/]"
+                                               for h in hist))
     times = []
     if gen.get("pause_us"):
         times.append(f"pausa real [bold]{gen['pause_us']['p50'] / 1000:.2f} ms[/] "
                      f"(diem {step['gap_ms']:g})")
     if gen.get("reply_us"):
-        times.append(f"el mòdul contesta en [bold]{gen['reply_us']['p50']:.0f} µs[/]")
-    for name, e in (data.get("enables") or {}).items():
-        if e.get("free_us"):
-            times.append(f"{name}: lliure {e['free_us']['min']:.0f} µs abans que parli l'altre")
+        times.append(f"el mòdul contesta en [bold]{_span(gen['reply_us']['p50'])}[/]")
+    if times:
+        body.append("   ".join(times))
+    body.append("[bold bright_green]✔ el que diu el test és el que hi ha al cable[/]"
+                if data["ok"] else "[bold red]✖ NO COINCIDEIX[/]")
+    notes = data.get("notes", [])[:3]
+    body += [f"  [red]• {n}[/]" for n in notes]
 
-    verdict_line = ("[bold bright_green]✔ el que diu el test és el que hi ha al cable[/]"
-                    if data["ok"] else "[bold red]✖ NO COINCIDEIX[/]")
-    body: list[Any] = [speed,
-                       f"[dim]real/dita [/][cyan]{spark}[/]",
-                       f"[dim]captures  [/]{oks}", "", t, "   ".join(times), "", verdict_line,
-            *(f"  [red]• {n}[/]" for n in data.get("notes", []))]
-    parts: list[Any] = [
-        Panel(head, box=box.HEAVY, border_style="bright_blue"),
-        Panel(Group(*body), border_style="bright_green" if data["ok"] else "red")]
-    used = 14 + len(data.get("points") or {}) + len(data.get("enables") or {}) \
-        + len(data.get("notes") or [])
-    waves = wave_lines(data.get("waves") or [], height - used - 2)
-    if waves:
-        parts.insert(1, Panel(Group(*waves), title="senyal al driver", title_align="left",
-                              border_style="grey50"))
+    # files que ocupa la part de dalt, comptant les notes que es parteixen en dues
+    used = len(body) + 2 + sum(len(n) // max(20, width - 8) for n in notes)
+    lines = wave_lines(data, height - used - 3, width - 4)
+    if not lines:                               # sense dibuix, almenys els noms i les dades
+        lines = [signal_label(n, data) for n in
+                 [*(data.get("points") or {}), *(data.get("enables") or {})]]
+    parts: list[Any] = [Panel(Group(*body), title="[bold]SALEAE EN DIRECTE[/]",
+                              title_align="left", box=box.HEAVY,
+                              border_style="bright_green" if data["ok"] else "red")]
+    if lines:
+        parts.append(Panel(Group(*lines), title="senyals al driver", title_align="left",
+                           border_style="grey50"))
     return Group(*parts)
 
 
@@ -374,18 +409,51 @@ def run_panel(folder: str | None, root: str = "results") -> None:  # pragma: no 
                             data = json.load(f)
                     except (OSError, ValueError):
                         pass
-                live.update(panel(data, height=console.height), refresh=True)
+                live.update(panel(data, height=console.height, width=console.width), refresh=True)
                 time.sleep(0.5)
         except KeyboardInterrupt:
             return
 
 
-def open_panel_window(folder: str) -> bool:
-    """Obre el panell en una finestra nova a l'escriptori d'aquest PC, si n'hi ha."""
-    import shutil
-    import subprocess
-    import sys
+def _panel_cmd(folder: str) -> list[str]:
+    return [sys.executable, "-m", "rs485_labtest", "saleae-panell", "--dir",
+            os.path.abspath(folder)]
 
+
+def open_panel(folder: str) -> str:
+    """Ensenya el panell on es pugui. Retorna on ha quedat ('' = enlloc).
+
+    Dins de tmux parteix el terminal: el test a l'esquerra i el Saleae a la dreta.
+    Si no, prova d'obrir una finestra a l'escriptori.
+    """
+    if os.environ.get("TMUX") and _split_tmux(folder):
+        return "a la dreta d'aquest terminal"
+    return "obert en una finestra a part" if _open_window(folder) else ""
+
+
+def _split_tmux(folder: str) -> bool:
+    here = os.environ.get("TMUX_PANE", "")
+
+    def tmux(*args: str) -> str:
+        return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5,
+                              check=True).stdout.strip()
+
+    try:
+        # el panell d'una corrida anterior se substitueix, no s'acumula
+        for line in tmux("list-panes", "-t", here, "-F", "#{pane_id} #{@saleae}").splitlines():
+            pane, _, mark = line.partition(" ")
+            if mark == "1" and pane != here:
+                tmux("kill-pane", "-t", pane)
+        pane = tmux("split-window", "-h", "-d", "-l", "50%", "-t", here, "-P", "-F",
+                    "#{pane_id}", shlex.join(_panel_cmd(folder)))
+        tmux("set-option", "-p", "-t", pane, "@saleae", "1")
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _open_window(folder: str) -> bool:
+    """Una finestra nova a l'escriptori d'aquest PC, si n'hi ha."""
     env = dict(os.environ)
     if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         try:                        # per SSH: l'escriptori de l'usuari, si te sessio oberta
@@ -401,9 +469,8 @@ def open_panel_window(folder: str) -> bool:
     term = shutil.which("gnome-terminal")
     if not term or not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
         return False
-    cmd = [term, "--title=Saleae en directe", "--", sys.executable, "-m", "rs485_labtest",
-           "saleae-panell", "--dir", os.path.abspath(folder)]
     try:
-        return subprocess.run(cmd, env=env, capture_output=True, timeout=10).returncode == 0
+        return subprocess.run([term, "--title=Saleae en directe", "--", *_panel_cmd(folder)],
+                              env=env, capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False

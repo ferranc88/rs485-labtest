@@ -1,0 +1,131 @@
+"""Mode genera: comunicacio sostinguda a cada velocitat."""
+
+import glob
+import json
+from contextlib import contextmanager
+
+import pytest
+
+from rs485_labtest import cli
+from rs485_labtest.bus import BusMaster
+from rs485_labtest.bus_stress import INSTALLS
+from rs485_labtest.generate import generate, table
+from rs485_labtest.saleae_live import LIVE_FILE, StepVerifier
+from rs485_labtest.transport import BaudNotSupported
+from rs485_labtest.wizard import build_namespace
+from test_saleae_live import FakeSaleae, PacedBus, show
+
+
+def sessions(limit=None, refuse=()):
+    """Cada velocitat, un bus nou ja a aquella velocitat (com fa el programa)."""
+    opened = []
+
+    @contextmanager
+    def session(baud):
+        if baud in refuse:
+            raise BaudNotSupported(f"{baud} no")
+        opened.append(baud)
+        bus = PacedBus(2, baud)
+        if limit:
+            bus.node_limit = {2: limit}
+        yield BusMaster(bus, [1, 2], seed=1)
+
+    return session, opened
+
+
+def test_it_stays_the_whole_time_even_when_a_module_is_deaf():
+    session, opened = sessions(limit=115200)
+    said = []
+    rows = generate(session, [115200, 230400], 2.0, INSTALLS["generic"], say=said.append)
+    assert opened == [115200, 230400]
+    good, bad = rows
+    assert all(n["ok"] == n["tx"] > 10 for n in good["nodes"].values())
+    assert bad["nodes"][1]["ok"] == bad["nodes"][1]["tx"] > 5      # l'altre segueix parlant
+    assert bad["nodes"][2]["ok"] == 0 and bad["nodes"][2]["tx"] > 5
+
+
+def test_a_dead_speed_does_not_cut_the_time_short():
+    import time
+
+    session, _ = sessions(limit=1)
+    t0 = time.monotonic()
+
+    @contextmanager
+    def dead(baud):
+        with session(baud) as m:
+            m.ser.node_limit = {1: 1, 2: 1}
+            yield m
+
+    rows = generate(dead, [115200], 2.5, INSTALLS["generic"], say=lambda s: None)
+    assert time.monotonic() - t0 >= 2.5
+    assert sum(n["ok"] for n in rows[0]["nodes"].values()) == 0
+
+
+def test_a_speed_the_adapter_refuses_is_skipped():
+    session, opened = sessions(refuse=(230400,))
+    rows = generate(session, [230400, 115200], 0.3, INSTALLS["generic"], say=lambda s: None)
+    assert opened == [115200] and rows[0]["error"] == "230400 no"
+    lines = table(rows, {1: "A", 2: "B"})
+    assert "230400 no" in lines[2] and "100.0% de" in lines[3]
+
+
+def test_loop_repeats_until_ctrl_c():
+    session, opened = sessions()
+
+    def say(text):
+        if "volta 3" in text:
+            raise KeyboardInterrupt
+
+    rows = generate(session, [115200], 0.2, INSTALLS["generic"], loop=True, say=say)
+    assert [r["lap"] for r in rows] == [1, 2] and opened == [115200, 115200]
+
+
+def test_the_panel_follows_each_speed_and_the_table_unmasks_the_module(tmp_path):
+    session, _ = sessions()
+    probe = FakeSaleae(None, cable_baud=lambda b: 153600 if b == 144000 else b)
+    v = StepVerifier(probe, None, str(tmp_path), chunk_s=0.5)
+
+    @contextmanager
+    def tapped(baud):
+        with session(baud) as m:
+            probe.master = m
+            yield m
+
+    try:
+        rows = generate(tapped, [115200, 144000], 1.2, INSTALLS["generic"], v,
+                        say=lambda s: None)
+    finally:
+        v.close()
+    live = json.load(open(tmp_path / LIVE_FILE, encoding="utf-8"))
+    assert live["step"]["sequence"] == [115200, 144000] and live["step"]["position"] == 1
+    text = show(dict(live, finished=False), now=live["step"]["ends"] - 0.6)
+    assert "115200" in text and "queden 1 s" in text and "diem 144000 bps" in text
+    assert rows[0]["wire"]["ok"] and not rows[1]["wire"]["ok"]
+    assert "(+6.7%)" in table(rows, {1: "A", 2: "B"})[3]
+
+
+def test_cli_without_saleae(monkeypatch, tmp_path, capsys):
+    started = []
+    monkeypatch.setattr(cli, "open_port", lambda port, baud, *a: PacedBus(2, baud))
+    monkeypatch.setattr(cli, "_start_slave", lambda a: started.append((a.addr, a.baud)))
+    monkeypatch.setattr(cli, "_stop_slave", lambda p: None)
+    cli.main(["genera", "--port", "M", "--slave-ports", "A", "B", "--bauds", "57600", "115200",
+              "--seconds", "0.3", "--label", "t", "--outdir", str(tmp_path)])
+    assert started == [(1, 57600), (2, 57600), (1, 115200), (2, 115200)]
+    assert "| 115200 bps | 100.0% de" in capsys.readouterr().out
+    assert "57600 bps" in open(glob.glob(str(tmp_path / "genera_t_*.md"))[0],
+                               encoding="utf-8").read()
+
+
+def test_wizard_namespace_has_everything_the_mode_uses():
+    _, ns = build_namespace(dict(mode="genera", port="M", slave_ports=["A", "B"]))
+    parsed = cli.build_parser().parse_args(["genera", "--port", "M", "--slave-ports", "A"])
+    assert set(vars(parsed)) <= set(vars(ns)) and ns.seconds == 30
+
+
+@pytest.mark.parametrize("insist,cut", [(True, False), (False, True)])
+def test_only_insist_keeps_talking_to_nobody(insist, cut):
+    bus = PacedBus(1)
+    bus.dead = {1}
+    m = BusMaster(bus, [1], timeout=0.03)
+    assert m.run_traffic(lambda k: (4, 8), 0, 0, 2.2, insist=insist)["cut"] is cut

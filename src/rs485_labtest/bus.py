@@ -329,8 +329,11 @@ class BusMaster:
     def run_traffic(self, traffic: Traffic, gap_ms: float, turn_us: int,
                     duration_s: float,
                     on_tick: Callable[[dict[int, NodeTally], float], None] | None = None,
-                    tick_s: float = 60.0) -> dict[str, Any]:
-        """Interroga els moduls en rotacio, com una central, durant un temps."""
+                    tick_s: float = 60.0, insist: bool = False) -> dict[str, Any]:
+        """Interroga els moduls en rotacio, com una central, durant un temps.
+
+        Si no contesta ningu para abans d'hora, excepte amb ``insist``.
+        """
         tally = {a: NodeTally() for a in self.nodes}
         line0 = dict(self.line)
         wire = n = fails_in_a_row = 0
@@ -363,7 +366,7 @@ class BusMaster:
                 else:
                     fails_in_a_row += 1
                 n += 1
-                if fails_in_a_row >= 10 * len(self.nodes) and now - t0 > 1.5:
+                if not insist and fails_in_a_row >= 10 * len(self.nodes) and now - t0 > 1.5:
                     cut = True                   # bus mort: no cal insistir
                     break
                 if gap_ms:
