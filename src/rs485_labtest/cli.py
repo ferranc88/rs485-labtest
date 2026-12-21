@@ -305,6 +305,11 @@ def build_parser() -> argparse.ArgumentParser:
                      help="segons de mesura a cada velocitat (per defecte %(default)s)")
     pin.add_argument("--manual", action="store_true",
                      help="segueix enviant a cada velocitat fins que premis Enter")
+    pin.add_argument("--report-every", type=float, default=60.0, metavar="MIN",
+                     help="amb --manual, minuts entre reports per Telegram (per defecte "
+                          "%(default)s; 0 = cap)")
+    pin.add_argument("--notify", choices=["auto", "telegram", "off"], default="auto",
+                     help="reports per Telegram")
     pin.add_argument("--parity", choices=["N", "E", "O"], default="N")
     pin.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=1)
     pin.add_argument("--label", default="")
@@ -725,6 +730,8 @@ def _run_injecta(args: argparse.Namespace) -> None:
     """La central envia i el Saleae mira si surt igual al driver de l'altra banda."""
     from .generate import DEFAULT_BAUDS, Keys, _mark
     from .inject import conclusion, run, table
+    from .inject_report import HourlyReport
+    from .notify import build_notifier
 
     base = os.path.join(args.outdir, f"injecta_{args.label or 'conv'}_{_stamp()}")
     os.makedirs(args.outdir, exist_ok=True)
@@ -732,10 +739,20 @@ def _run_injecta(args: argparse.Namespace) -> None:
     print("\n=== INJECTA === el mateix a les dues bandes del mediaconverter? · "
           + ", ".join(str(b) for b in bauds) + " bps")
     print(f"  central   {args.port}")
+    notifier = build_notifier(args) if args.manual and args.report_every > 0 else None
+    report = None
+    if notifier is not None:
+        report = HourlyReport(notifier, args.label or "injecta", args.report_every * 60)
+        print(f"  Telegram  un report d'aquí a un minut i després cada {args.report_every:g} min")
+    elif args.manual:
+        print("  Telegram  sense reports (rs485-labtest notify-setup per activar-los)")
     with _saleae_verifier(args, base + "_saleae") as verifier:
         results = run(lambda b: open_port(args.port, b, args.parity, args.stopbits), verifier,
                       bauds, args.seconds, base + "_saleae", args.parity, args.stopbits,
-                      args.de_active_low, print, _mark, keys=Keys() if args.manual else None)
+                      args.de_active_low, print, _mark, keys=Keys() if args.manual else None,
+                      report=report)
+    if report is not None:
+        report.close()
     text = [*table(results), "", *conclusion(results)]
     with open(base + ".md", "w", encoding="utf-8") as f:
         f.write("\n".join(["# El mediaconverter passa bé el senyal?", "",

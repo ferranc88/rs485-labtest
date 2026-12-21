@@ -29,8 +29,9 @@ rs485-labtest = "rs485_labtest.cli:main"
 
 [project.optional-dependencies]
 # modes 'sonda', 'genera' i 'bus --ch'; Xlib, per posar el Logic 2 a mitja pantalla
-saleae = ["logic2-automation>=2.4", "websocket-client>=1.6", "python-xlib; sys_platform == 'linux'"]
-dev = ["pytest>=7", "ruff>=0.4", "mypy>=1.8"]
+saleae = ["logic2-automation>=2.4", "websocket-client>=1.6", "pillow>=10.1",
+          "python-xlib; sys_platform == 'linux'"]
+dev = ["pytest>=7", "ruff>=0.4", "mypy>=1.8", "pillow>=10.1"]
 
 [tool.hatch.version]
 path = "src/rs485_labtest/__init__.py"

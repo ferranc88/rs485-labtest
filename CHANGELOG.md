@@ -8,6 +8,17 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-21
+
+### Added
+- `injecta --manual` pot quedar-se sol a una velocitat: torna a comprovar-ho cada 5
+  minuts i envia un **report per Telegram cada hora** (`--report-every`), amb el resum i
+  dues imatges: el Logic 2 i el començament d'un missatge als dos drivers. El primer
+  arriba al cap d'un minut.
+
+### Fixed
+- El Logic 2 es torna a obrir sol, sense aturar el test, quan omple la memòria.
+
 ## [0.14.1] - 2026-12-21
 
 ### Added

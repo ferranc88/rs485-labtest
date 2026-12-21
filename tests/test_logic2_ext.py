@@ -120,8 +120,8 @@ def test_only_the_last_recordings_stay_open():
     for n in (1, 2, 2, 3, 4, 5, 6, 7):               # la 2, gravada dos cops
         now["n"] = n
         w._remember_tab()
-    assert closed == ["Session 1", "Session 2"]
-    assert w.tabs == [f"Session {n}" for n in range(3, 3 + KEEP_TABS)]
+    assert closed == [f"Session {n}" for n in range(1, 8 - KEEP_TABS)]
+    assert w.tabs == [f"Session {n}" for n in range(8 - KEEP_TABS, 8)]
 
 
 def test_the_button_is_pressed_until_it_obeys():

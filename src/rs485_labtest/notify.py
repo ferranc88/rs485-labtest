@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib import parse as urlparse
@@ -181,10 +182,28 @@ class TelegramNotifier:
         return None
 
     def _send_one(self, chat_id: str, text: str) -> bool:
-        url = _API.format(token=self.token, method="sendMessage")
-        data = urlparse.urlencode({"chat_id": chat_id, "text": text}).encode()
+        return self._post(chat_id, "sendMessage", urlparse.urlencode(
+            {"chat_id": chat_id, "text": text}).encode())
+
+    def send_photo(self, png: bytes, caption: str = "") -> bool:
+        """Envia una imatge PNG a tots els destinataris. Tampoc no llença mai."""
+        cut = uuid.uuid4().hex
+        results = []
+        for cid in self.chat_ids:
+            fields = "".join(f'--{cut}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n'
+                             f"{v}\r\n" for k, v in (("chat_id", cid), ("caption", caption[:1000])))
+            data = (fields + f'--{cut}\r\nContent-Disposition: form-data; name="photo"; '
+                    'filename="captura.png"\r\nContent-Type: image/png\r\n\r\n').encode() \
+                + png + f"\r\n--{cut}--\r\n".encode()
+            results.append(self._post(cid, "sendPhoto", data,
+                                      f"multipart/form-data; boundary={cut}"))
+        return bool(results) and all(results)
+
+    def _post(self, chat_id: str, method: str, data: bytes, kind: str = "") -> bool:
+        url = _API.format(token=self.token, method=method)
         try:
-            req = urlrequest.Request(url, data=data)
+            req = urlrequest.Request(url, data=data,
+                                     headers={"Content-Type": kind} if kind else {})
             with urlrequest.urlopen(req, timeout=self.timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
             if not body.get("ok"):

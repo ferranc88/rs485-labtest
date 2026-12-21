@@ -129,6 +129,15 @@ class SaleaeProbe:
     def __exit__(self, *exc: object) -> None:
         self._manager.close()
 
+    def reconnect(self) -> None:
+        """Torna a connectar-se, despres que el Logic 2 s'hagi tancat i obert."""
+        try:
+            self._manager.close()
+        except Exception:                       # l'altre extrem ja no hi es
+            pass
+        self._shown = None
+        self.__enter__()
+
     @contextmanager
     def capture(self, folder: str) -> Iterator[Callable[[], None]]:
         """Captura el que passi dins del ``with`` i ho desa a ``folder``.

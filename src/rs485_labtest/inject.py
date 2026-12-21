@@ -26,6 +26,8 @@ from typing import Any
 
 from .bus import ADDR, BROADCAST, OP_SINK
 from .generate import HELP, Keys
+from .inject_report import HourlyReport, draw
+from .probe import ProbeError
 from .protocol import T_BUS_REQ, build_frame
 from .transport import BaudNotSupported, PortUnavailable, Transport
 from .wire import (
@@ -42,6 +44,7 @@ from .wire import (
 SETTLE_S = 0.5                     # la captura ja mira abans del primer i despres de l'ultim
 PAUSE_S = 0.003                    # silenci entre missatges
 TICK_S = 10.0
+CHECK_S = 300.0                    # en directe, cada quan es torna a comprovar
 FIRST_BAD, FIRST_LOW = 50.0, 80.0  # % que queda del primer bit: per sota de mig, no es llegeix
 SAME_PCT = 99.9                    # canvis que han de coincidir per dir que es el mateix senyal
 
@@ -58,7 +61,7 @@ def send_messages(ser: Transport, seconds: float, seed: int = 0,
                   on_tick: Callable[[int], None] | None = None) -> list[dict[str, Any]]:
     """Envia els patrons per torns. Retorna el que ha enviat.
 
-    Amb ``until`` (en directe) segueix fins que es compleix, i no ho apunta.
+    Amb ``until`` (en directe) segueix fins que es compleix, i nomes apunta l'ultim.
     """
     rng = random.Random(seed)
     sent: list[dict[str, Any]] = []
@@ -71,8 +74,9 @@ def send_messages(ser: Transport, seconds: float, seed: int = 0,
         frame = build_frame(T_BUS_REQ, seq, ADDR.pack(BROADCAST, OP_SINK) + body)
         ser.write(frame)
         ser.flush()
-        if until is None:
-            sent.append(dict(seq=seq, kind=name, frame=frame.hex()))
+        if until is not None:
+            sent.clear()
+        sent.append(dict(seq=seq, kind=name, frame=frame.hex()))
         # flush no espera el buffer USB de l'adaptador: es deixa el temps que toca
         sleep(len(frame) * 11 / ser.baudrate + PAUSE_S)
         if on_tick is not None and time.monotonic() >= t_tick:
@@ -347,7 +351,8 @@ def conclusion(results: list[dict[str, Any]]) -> list[str]:
 def run(open_master: Callable[[int], Transport], verifier: Any, bauds: list[int],
         seconds: float, folder: str, parity: str, stopbits: float, de_active_low: bool,
         say: Callable[[str], None], mark: Callable[[bool], str], seed: int = 0,
-        keys: Keys | None = None) -> list[dict[str, Any]]:
+        keys: Keys | None = None, report: HourlyReport | None = None
+        ) -> list[dict[str, Any]]:
     """Mesura cada velocitat i ho diu. Amb ``keys`` segueix enviant fins que toca saltar."""
     results: list[dict[str, Any]] = []
     bauds, k = list(bauds), 0
@@ -366,14 +371,24 @@ def run(open_master: Callable[[int], Transport], verifier: Any, bauds: list[int]
                 say(f"   no es pot fer: {results[-1]['error']}")
             else:
                 try:
-                    r = _measure(ser, verifier, seconds, os.path.join(
-                        folder, f"{len(results) + 1:02d}_{baud}"), parity, stopbits,
-                        de_active_low, seed)
+                    sub = os.path.join(folder, f"{len(results) + 1:02d}_{baud}")
+
+                    def measure(first: int, ser: Transport = ser, sub: str = sub
+                                ) -> tuple[dict[str, Any], dict[str, Signal]]:
+                        where = sub if first == 1 else sub + "_darrera"
+                        return _measure(ser, verifier, seconds, where, parity, stopbits,
+                                        de_active_low, seed + first - 1, first)
+
+                    r, _ = measure(1)
                     results.append(r)
+                    if report is not None:
+                        report.add(r)
+                        report.count(r["sent"])
                     for ln in lines(r, mark):
                         say("   " + ln)
                     if keys and not keys.ready():
-                        _keep_going(ser, verifier, r["sent"] + 1, keys, say)
+                        results[-1] = _keep_going(ser, verifier, r, keys, say, mark, measure,
+                                                  report)
                 finally:
                     ser.close()
             if keys is None:
@@ -389,30 +404,98 @@ def run(open_master: Callable[[int], Transport], verifier: Any, bauds: list[int]
 
 
 def _measure(ser: Transport, verifier: Any, seconds: float, sub: str, parity: str,
-             stopbits: float, de_active_low: bool, seed: int) -> dict[str, Any]:
+             stopbits: float, de_active_low: bool, seed: int, first: int
+             ) -> tuple[dict[str, Any], dict[str, Signal]]:
     """Una captura que comenca abans d'enviar res i acaba despres."""
     if verifier.window is not None:
         verifier.window.stop()                       # gravant, l'API no pot capturar
     verifier.probe.bitrate = ser.baudrate
     with verifier.probe.capture(sub):
         time.sleep(SETTLE_S)
-        sent = send_messages(ser, seconds, seed)
+        sent = send_messages(ser, seconds, seed, first=first)
         time.sleep(SETTLE_S)
     with open(os.path.join(sub, "enviat.json"), "w", encoding="utf-8") as f:
         json.dump(sent, f)
-    return examine(load_capture(sub), sent, ser.baudrate, parity, stopbits, de_active_low)
+    signals = load_capture(sub)
+    return examine(signals, sent, ser.baudrate, parity, stopbits, de_active_low), signals
 
 
-def _keep_going(ser: Transport, verifier: Any, first: int, keys: Keys,
-                say: Callable[[str], None]) -> None:
-    """Segueix enviant, amb el Logic 2 en directe, fins que l'operador vol saltar."""
-    say("   segueixo enviant" + (", mira el Logic 2" if verifier.window is not None else ""))
-    stop = threading.Event()
-    live = threading.Thread(target=verifier.show_live, args=(ser.baudrate, stop), daemon=True)
-    live.start()
-    try:
-        send_messages(ser, math.inf, first, first=first, until=keys.ready,
-                      on_tick=lambda seq: say(f"   enviant (va per la #{seq})"))
-    finally:
-        stop.set()
-        live.join(timeout=30)
+def _worst(a: bool | None, b: bool | None) -> bool | None:
+    return False if a is False or b is False else None if a is None or b is None else True
+
+
+def _add_up(total: dict[str, Any], r: dict[str, Any]) -> dict[str, Any]:
+    """El resultat d'una velocitat amb una comprovacio mes: el pitjor, i els recomptes."""
+    out = dict(r, sent=total["sent"] + r["sent"], checks=total.get("checks", 1) + 1)
+    for side in ("pc", "conv"):
+        out[f"{side}_ok"] = _worst(total[f"{side}_ok"], r[f"{side}_ok"])
+        out[f"{side}_why"] = list(dict.fromkeys(total[f"{side}_why"] + r[f"{side}_why"]))[:6]
+    out["points"] = {}
+    for n, p in r["points"].items():
+        q = total["points"][n]
+        out["points"][n] = dict(
+            p, seen=q["seen"] + p["seen"], expected=q["expected"] + p["expected"],
+            arrived=q["arrived"] + p["arrived"],
+            kinds={k: [x + y for x, y in zip(q["kinds"][k], v)] for k, v in p["kinds"].items()})
+    return out
+
+
+def _keep_going(ser: Transport, verifier: Any, total: dict[str, Any], keys: Keys,
+                say: Callable[[str], None], mark: Callable[[bool], str],
+                measure: Callable[[int], tuple[dict[str, Any], dict[str, Signal]]],
+                report: HourlyReport | None) -> dict[str, Any]:
+    """Segueix enviant, amb el Logic 2 en directe, fins que l'operador vol saltar.
+
+    Cada ``CHECK_S`` (i quan toca report) ho torna a comprovar. Retorna el total.
+    """
+    say("   segueixo enviant" + (", mira el Logic 2" if verifier.window is not None else "")
+        + f"; ho torno a comprovar cada {CHECK_S / 60:g} min")
+    seq = total["sent"]
+    while True:
+        t_check = time.monotonic() + CHECK_S
+
+        def enough(t_check: float = t_check) -> bool:
+            return keys.ready() or time.monotonic() >= t_check or (
+                report is not None and report.due())
+
+        stop = threading.Event()
+        live = threading.Thread(target=verifier.show_live, args=(ser.baudrate, stop),
+                                daemon=True)
+        live.start()
+        try:
+            last = send_messages(ser, math.inf, seq, first=seq + 1, until=enough,
+                                 on_tick=lambda n: say(f"   enviant (va per la #{n})"))
+        finally:
+            stop.set()
+            live.join(timeout=90)                    # potser estava tornant a obrir el Logic 2
+        if last:
+            if report is not None:
+                report.count(last[-1]["seq"] - seq)
+            seq = last[-1]["seq"]
+        if keys.ready():
+            return total
+        photo = verifier.window.photo() if report is not None and report.due() \
+            and verifier.window is not None else None
+        try:
+            r, signals = measure(seq + 1)
+        except (OSError, ProbeError) as exc:         # sol durant dies: que no s'aturi per aixo
+            say(f"   aquesta comprovació no s'ha pogut fer: {exc}")
+            continue
+        seq += r["sent"]
+        total = _add_up(total, r)
+        p = next((p for p in r["points"].values() if p["out"]), None)
+        say(f"   {time.strftime('%H:%M')} comprovació: "
+            + ("no es pot dir" if r["conv_ok"] is None else
+               mark(r["conv_ok"] and r["pc_ok"] is not False))
+            + (f" · {p['arrived']} de {p['expected']} idèntics" if p else ""))
+        for w in (*r["pc_why"], *r["conv_why"]):
+            say(f"      - {w}")
+        if report is not None:
+            report.add(r)
+            report.count(r["sent"])
+            if report.due():
+                report.send([
+                    ("El Logic 2 ara mateix", photo),
+                    ("El començament d'un missatge, al driver del màster i al del mòdul",
+                     draw(signals, ser.baudrate, f"{ser.baudrate} bps · "
+                          f"{time.strftime('%d/%m/%Y %H:%M')}"))])

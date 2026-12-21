@@ -6,6 +6,7 @@ ha el Saleae, encara que el test es llanci per SSH.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -25,12 +26,14 @@ DEBUG_PORT = 9223                  # nomes escolta a 127.0.0.1
 OPTIONS = ("--automation", "--ozone-platform=x11", "--ignore-gpu-blocklist",
            f"--remote-debugging-port={DEBUG_PORT}")
 EXTENSION = str(Path(__file__).with_name("logic2_ext"))
-KEEP_TABS = 5                      # gravacions que es queden obertes per tornar-hi
+KEEP_TABS = 2                      # gravacions que es queden obertes per tornar-hi
 FRAMES = "Trames rs485-labtest"    # el nostre analitzador (logic2_ext)
 ASKED = "baud"                     # el parametre: el nom de l'atribut, no l'etiqueta
 # Els analitzadors en directe guarden cada byte i no en deixen anar cap: una hora
 # seguida arriba a 4 GB. Per aixo es torna a comencar cada poc.
 MAX_LOGIC2_MB = 1800               # si ja en gasta mes, s'obre de nou
+FULL_MB, LOW_FREE_MB = 2500, 1800  # gravant: amb tant de gros i tan poc lliure, tambe
+HUGE_MB = 4500
 MIN_FREE_MB = 900                  # amb menys lliures a l'equip, no es grava
 
 
@@ -123,6 +126,12 @@ def free_mb() -> int | None:
     except (OSError, ValueError):
         pass
     return None
+
+
+def is_bloated() -> bool:
+    """S'ha fet tan gros que val mes tornar-lo a obrir abans que ofegui l'equip?"""
+    mb, free = logic2_mb(), free_mb()
+    return mb > HUGE_MB or (mb > FULL_MB and free is not None and free < LOW_FREE_MB)
 
 
 def _close_logic2() -> None:
@@ -367,6 +376,13 @@ class Logic2Window:
         except Exception:           # la finestra es per mirar: el test ha de continuar
             return False
 
+    def photo(self) -> bytes | None:
+        """El que es veu ara a la finestra, en PNG."""
+        try:
+            return base64.b64decode(self._cdp("Page.captureScreenshot", format="png")["data"])
+        except Exception:
+            return None
+
     def stop(self) -> bool:
         try:
             return self._press(False)
@@ -377,6 +393,12 @@ class Logic2Window:
 def view_for(baud: int) -> float:
     """Mil.lisegons que ocupa un intercanvi curt a aquesta velocitat, amb marge."""
     return 1.3 * (42 * 10_000 / baud + 2.5)
+
+
+def reopen_window(port: int) -> tuple[Logic2Window | None, str]:
+    """Tanca el Logic 2 i n'obre un de net."""
+    _close_logic2()
+    return open_window(port)
 
 
 def open_window(port: int) -> tuple[Logic2Window | None, str]:

@@ -178,6 +178,9 @@ rs485-labtest injecta --port /dev/ttyUSB0 --manual \
 - Si al driver del màster ja no hi entra cap missatge bo, es compara el senyal canvi per
   canvi; si tampoc no es pot, ho diu en lloc de culpar el convertidor.
 - Amb `--manual`: Enter, `a`, un número, `v` i `q`, com al mode `genera`.
+- Es pot deixar sol a una velocitat. Ho torna a comprovar cada 5 minuts (3 segons cada
+  cop) i, si Telegram està configurat, envia un report cada hora amb dues imatges. Es
+  canvia amb `--report-every MINUTS`; 0 = cap.
 
 ### El Logic 2 al costat, en directe i amb analitzadors
 
