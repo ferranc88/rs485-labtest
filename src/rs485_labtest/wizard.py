@@ -185,6 +185,7 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.threshold = float(answers.get("threshold", 3.3))
         ns.de_active_low = bool(answers.get("de_active_low", False))
         ns.simulate = False
+        ns.logic2 = bool(answers.get("logic2", False))
         ns.saleae_chunk = float(answers.get("saleae_chunk", 2.0))
         ns.no_panel = False
         ns.keep_captures = bool(answers.get("keep_captures", False))
@@ -201,6 +202,7 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.threshold = float(answers.get("threshold", 3.3))
         ns.de_active_low = bool(answers.get("de_active_low", False))
         ns.check = ns.simulate = False
+        ns.logic2 = bool(answers.get("logic2", False))
         ns.replay = None
     return mode, ns
 
@@ -337,6 +339,7 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
              "hi ha al cable. Massa comuna i sense injectar mode comu.")
     if Confirm.ask("Verificar cada esglaó amb el Saleae?", default=False):
         answers["ch"] = _ask_channels(console, "0=conv.DI 1=conv.DE 2=conv.RO")
+        answers["logic2"] = _ask_logic2(console)
     if answers["loop"]:
         answers["report_min"] = FloatPrompt.ask("Informe cada quants minuts",
                                                 default=60.0)
@@ -364,6 +367,15 @@ def _ask_channels(console: Any, default: str) -> list[str]:  # pragma: no cover
             console.print(f"[red]{exc}[/]")
 
 
+def _ask_logic2(console: Any) -> bool:  # pragma: no cover
+    from rich.prompt import Confirm
+
+    _explain(console,
+             "Si tens el programa Logic 2 obert amb l'automatitzacio activada, la captura "
+             "es pot fer a traves seu i hi veus el senyal. Si no, digues que no i tanca'l.")
+    return Confirm.ask("Capturar a través del Logic 2 obert?", default=False)
+
+
 def _ask_sonda(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     """Preguntes propies del mode sonda (Saleae)."""
     from rich.prompt import FloatPrompt, IntPrompt, Prompt
@@ -375,6 +387,7 @@ def _ask_sonda(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cov
              "Massa comuna i sense injectar mode comu: el Saleae no esta aillat.")
     answers["ch"] = _ask_channels(console, "0=conv1.RO 1=conv2.DI 2=conv2.DE "
                                            "3=conv2.RO 4=conv1.DI")
+    answers["logic2"] = _ask_logic2(console)
     answers["port"] = _ask_port(console, "Port que fa de CENTRAL")
     n = IntPrompt.ask("Quants mòduls (slaves) hi ha?", default=2)
     answers["slave_ports"] = [_ask_port(console, f"Port del mòdul {i}")

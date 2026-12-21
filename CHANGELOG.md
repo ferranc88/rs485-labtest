@@ -8,6 +8,16 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-21
+
+### Added
+- El panell del Saleae dibuixa la **senyal** de cada punta (DI, DE, RO): l'últim
+  intercanvi sencer (o l'última interrogació fallada), el primer byte bit a bit i
+  el moment en què el driver deixa anar el bus.
+- **`--logic2`**: captura a través del programa Logic 2 obert (amb
+  `--automation`), per veure-hi el senyal en directe alhora que el test.
+- Les captures que es desen porten també `captura.sal`, que obre el Logic 2.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added

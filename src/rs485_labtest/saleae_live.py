@@ -33,6 +33,7 @@ from .wire import analyze, cable_text, load_capture, verdict
 
 LIVE_FILE = "live.json"
 HISTORY = 120                       # captures que recorda el panell
+MIN_CAPTURE_S = 0.15
 BACKLOG = 3                         # si n'hi ha mes per analitzar, el PC no dona l'abast
 
 
@@ -77,6 +78,7 @@ def analyze_chunk(sub: str, trace: list[dict[str, Any]], step: dict[str, Any],
         with open(os.path.join(sub, "analisi.json"), "w", encoding="utf-8") as f:
             json.dump(res, f, indent=2)
         out.update(ok=ok, notes=notes, cable=cable_text(res), generated=res["generated"],
+                   waves=res["waves"],
                    enables={n: dict(hold_us=e["hold_us"], free_us=e["free_us"],
                                     overlaps=e["overlaps"])
                             for n, e in res["enables"].items()},
@@ -163,6 +165,8 @@ class StepVerifier:
                     with self.probe.capture(sub) as halt:
                         t0 = time.perf_counter()
                         stop.wait(self.chunk_s)
+                        # si l'esglao acaba just ara, una captura buida no es pot exportar
+                        time.sleep(max(0.0, MIN_CAPTURE_S - (time.perf_counter() - t0)))
                         halt()
                         t1 = time.perf_counter()
                     now = time.perf_counter()
@@ -245,7 +249,37 @@ def _spark(values: list[float | None], width: int = 60) -> str:
     return "".join(bars[int((v - lo) / (hi - lo) * (len(bars) - 1))] for v in vals)
 
 
-def panel(data: dict[str, Any] | None, now: float | None = None) -> Any:
+def _span(us: float) -> str:
+    return f"{us / 1000:.2f} ms" if us >= 1000 else f"{us:.1f} µs"
+
+
+def wave_lines(waves: list[dict[str, Any]], room: int) -> list[Any]:
+    """Les ones que hi caben en ``room`` files, amb la primera sempre."""
+    from rich.text import Text
+
+    colours = {"DI": "bright_cyan", "DE": "bright_yellow", "RO": "bright_green"}
+    out: list[Any] = []
+    for i, w in enumerate(waves):
+        need = 2 + 2 * len(w["rows"])
+        if i and need > room:
+            break
+        room -= need
+        width = max((len(n) for n in w["rows"]), default=0)
+        cols = max((len(r[0]) for r in w["rows"].values()), default=0)
+        out.append(Text(f"{w['title']} · {_span(w['us'])} d'ample, "
+                        f"{_span(w['us'] / 10)} per divisió", style="dim"))
+        for name, (top, bottom) in w["rows"].items():
+            style = colours.get(name.rpartition(".")[2], "white")
+            out.append(Text(" " * (width + 1) + top, style=style, no_wrap=True))
+            out.append(Text(f"{name:<{width}} " + bottom, style=style, no_wrap=True))
+        ruler = "".join("┴" if round(c * 10 / cols) != round((c - 1) * 10 / cols) else "─"
+                        for c in range(cols)) if cols else ""
+        out.append(Text(" " * (width + 1) + ruler, style="dim", no_wrap=True))
+    return out
+
+
+def panel(data: dict[str, Any] | None, now: float | None = None,
+          height: int = 200) -> Any:
     """Que es veu al panell, a partir del ``live.json``."""
     from rich import box
     from rich.console import Group
@@ -311,8 +345,16 @@ def panel(data: dict[str, Any] | None, now: float | None = None) -> Any:
                        f"[dim]real/dita [/][cyan]{spark}[/]",
                        f"[dim]captures  [/]{oks}", "", t, "   ".join(times), "", verdict_line,
             *(f"  [red]• {n}[/]" for n in data.get("notes", []))]
-    return Group(Panel(head, box=box.HEAVY, border_style="bright_blue"),
-                 Panel(Group(*body), border_style="bright_green" if data["ok"] else "red"))
+    parts: list[Any] = [
+        Panel(head, box=box.HEAVY, border_style="bright_blue"),
+        Panel(Group(*body), border_style="bright_green" if data["ok"] else "red")]
+    used = 14 + len(data.get("points") or {}) + len(data.get("enables") or {}) \
+        + len(data.get("notes") or [])
+    waves = wave_lines(data.get("waves") or [], height - used - 2)
+    if waves:
+        parts.insert(1, Panel(Group(*waves), title="senyal al driver", title_align="left",
+                              border_style="grey50"))
+    return Group(*parts)
 
 
 def run_panel(folder: str | None, root: str = "results") -> None:  # pragma: no cover - UI
@@ -331,7 +373,7 @@ def run_panel(folder: str | None, root: str = "results") -> None:  # pragma: no 
                             data = json.load(f)
                     except (OSError, ValueError):
                         pass
-                live.update(panel(data), refresh=True)
+                live.update(panel(data, height=console.height), refresh=True)
                 time.sleep(0.5)
         except KeyboardInterrupt:
             return

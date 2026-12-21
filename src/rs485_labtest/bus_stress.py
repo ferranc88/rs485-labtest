@@ -560,8 +560,8 @@ def write_bus_report(doc: dict[str, Any], meta: dict[str, Any], install: Install
             md.append(f"| {s['stage']} | {_value(s['value'], s['unit'])} | {said} "
                       f"| {w['cable']} | {'sí' if w['ok'] else '**no**: ' + '; '.join(w['notes'])} |")
         md += ["", "Les captures dels esglaons que no coincideixen queden a "
-                   f"`{os.path.dirname(checked[0]['wire']['folder'])}` i es poden mirar "
-                   "amb `rs485-labtest sonda --replay` o amb el Logic 2."]
+                   f"`{os.path.dirname(checked[0]['wire']['folder'])}` (`captura.sal`, "
+                   "s'obre amb el Logic 2)."]
     bad = [s for s in doc["steps"] if s["state"] in (ERRORS, BROKEN)]
     if bad:
         md += ["", "## On falla", ""]

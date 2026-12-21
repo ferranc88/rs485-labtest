@@ -130,8 +130,32 @@ rs485-labtest bus --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
   rs485-labtest saleae-panell
   ```
   ![Panell en directe del Saleae](img/saleae_panell.svg)
+  A dalt hi ha la **senyal** de cada punta: l'últim intercanvi sencer (si n'hi ha
+  cap de fallat, aquell), el primer byte bit a bit i el DE deixant anar el bus. És
+  una foto de l'última captura, es renova cada 2-3 s. Un tram ple (█) vol dir
+  «aquí hi ha dades», però massa juntes per distingir els bits a aquella escala.
 - L'informe porta la taula **«el que diu el test i el que hi ha al cable»**.
   Només es desen les captures que no coincideixen.
+
+### Veure-ho també al Logic 2
+
+El Saleae només el pot tenir **un programa alhora**. Per això, o bé el Logic 2 està
+tancat i el fem servir nosaltres directament, o bé està obert i hi passem per dins:
+
+1. Obre el Logic 2 amb l'automatització activada (o activa-la al final de les
+   preferències del programa):
+   ```bash
+   ./Logic-2.x.x-linux-x64.AppImage --automation
+   ```
+2. Afegeix `--logic2` a la comanda de sempre (`bus --ch ...` o `sonda`).
+
+Cada captura de 2 s surt al Logic 2 com una pestanya, amb els canals ja amb nom;
+la nova substitueix l'anterior i, en acabar, l'última hi queda oberta per mirar-la
+amb calma. No toquis el botó de capturar mentre corre el test. El Logic 2 gasta
+CPU: si el PC va just, els temps del test se'n poden ressentir.
+
+Sense tenir-lo obert, les captures que **no coincideixen** també es poden mirar
+després: a la seva carpeta hi ha `captura.sal`, que obre el Logic 2.
 
 Com a mínim cal una punta que vegi les **preguntes** (el `RO` del convertidor de
 la central o el `DI` del d'un mòdul). Amb DI, DE/RE i RO d'un mateix convertidor

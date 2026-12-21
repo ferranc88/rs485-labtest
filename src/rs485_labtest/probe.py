@@ -28,6 +28,7 @@ from .wire import (
 )
 
 DEFAULT_RATE = 25_000_000          # val per a Logic 8, Pro 8 i Pro 16
+LOGIC2_PORT = 10430                # el del servidor d'automatitzacio del Logic 2
 SAMPLES_PER_BIT = 16               # per sota d'aixo les mesures de temps no valen
 
 
@@ -57,12 +58,15 @@ class SaleaeProbe:
     """Context: obre el servidor i el dispositiu, i fa captures digitals."""
 
     def __init__(self, channels: dict[int, str], rate: int = DEFAULT_RATE,
-                 threshold: float = 3.3, simulate: bool = False) -> None:
+                 threshold: float = 3.3, simulate: bool = False, logic2: bool = False,
+                 port: int = LOGIC2_PORT) -> None:
         self.channels = channels
         self.rate = rate
         self.threshold = threshold
         self.simulate = simulate
+        self.logic2, self.port = logic2, port
         self.model = ""
+        self._shown: Any = None         # la captura que es veu ara al Logic 2
 
     def __enter__(self) -> SaleaeProbe:
         try:
@@ -72,13 +76,19 @@ class SaleaeProbe:
         logging.getLogger("saleae").setLevel(logging.WARNING)      # soroll de la connexio
         self._api: Any = automation
         try:
-            self._manager: Any = automation.Manager.launch(headless=True,
-                                                           connect_timeout_seconds=40)
+            self._manager: Any = (
+                automation.Manager.connect(port=self.port, connect_timeout_seconds=10)
+                if self.logic2 else
+                automation.Manager.launch(headless=True, connect_timeout_seconds=40))
         except automation.Logic2AlreadyRunningError as exc:
-            raise ProbeError("el programa Logic 2 esta obert i te el dispositiu agafat: "
-                             "tanca'l i torna-hi") from exc
+            raise ProbeError("el Logic 2 esta obert i te el Saleae agafat: tanca'l, o "
+                             "afegeix --logic2 per fer-lo servir i veure-hi el senyal") from exc
         except Exception as exc:
-            raise ProbeError(f"no arrenca el servidor de Saleae: {exc}") from exc
+            raise ProbeError(
+                f"no em puc connectar al Logic 2 (port {self.port}). Obre'l amb "
+                f"--automation, o activa el servidor d'automatitzacio al final de les "
+                f"preferencies: {exc}" if self.logic2 else
+                f"no arrenca el servidor de Saleae: {exc}") from exc
         try:
             self._pick_device()
         except BaseException:
@@ -136,20 +146,31 @@ class SaleaeProbe:
                     stopped = True
                     cap.stop()
 
-        with cap:
+        try:
+            yield stop
+        finally:
             try:
-                yield stop
+                stop()
+                # en binari: llegir-lo es desenes de vegades mes rapid que el CSV
+                cap.export_raw_data_binary(os.path.abspath(folder),
+                                           digital_channels=list(self.channels))
+                # i en .sal, que es el que obre el Logic 2
+                cap.save_capture(os.path.abspath(os.path.join(folder, "captura.sal")))
+                with open(os.path.join(folder, CHANNELS_FILE), "w", encoding="utf-8") as f:
+                    json.dump({str(i): n for i, n in self.channels.items()}, f)
+            except api.SaleaeError as exc:
+                raise ProbeError(f"la captura ha fallat: {exc}") from exc
             finally:
-                try:
-                    stop()
-                    # en binari: llegir-lo es desenes de vegades mes rapid que el CSV
-                    cap.export_raw_data_binary(os.path.abspath(folder),
-                                               digital_channels=list(self.channels))
-                    with open(os.path.join(folder, CHANNELS_FILE), "w",
-                              encoding="utf-8") as f:
-                        json.dump({str(i): n for i, n in self.channels.items()}, f)
-                except api.SaleaeError as exc:
-                    raise ProbeError(f"la captura ha fallat: {exc}") from exc
+                self._release(cap)
+
+    def _release(self, cap: Any) -> None:
+        """Tanca la captura. Al Logic 2, l'ultima es deixa oberta: es la que es mira."""
+        old, self._shown = (self._shown, cap) if self.logic2 else (cap, None)
+        if old is not None:
+            try:
+                old.close()
+            except self._api.SaleaeError:
+                pass                            # l'usuari ja n'havia tancat la pestanya
 
 
 # ------------------------------------------------------------------ comprovacio

@@ -123,6 +123,9 @@ def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
                    help="el DE habilita a 0 en lloc d'a 1")
     p.add_argument("--simulate", action="store_true",
                    help="fa servir un Saleae simulat (per provar la instal.lacio)")
+    p.add_argument("--logic2", action="store_true",
+                   help="captura a traves del programa Logic 2 obert (amb --automation), "
+                        "per veure-hi el senyal en directe")
     if verify:
         p.add_argument("--saleae-chunk", type=float, default=2.0, metavar="S",
                        help="segons de cada captura en directe (per defecte %(default)s)")
@@ -608,7 +611,8 @@ def _run_sonda(args: argparse.Namespace) -> None:
     stamp = stamp_utc()
     folder = os.path.join(args.outdir, f"sonda_{label}_{stamp}")
     try:
-        with SaleaeProbe(channels, args.sample_rate, args.threshold, args.simulate) as probe:
+        with SaleaeProbe(channels, args.sample_rate, args.threshold, args.simulate,
+                         args.logic2) as probe:
             print(f"\n=== SONDA AL DRIVER === Saleae {probe.model}, "
                   f"{args.sample_rate / 1e6:g} MS/s")
             for i, n in channels.items():
@@ -696,7 +700,7 @@ def _run_bus(args: argparse.Namespace) -> None:
         try:
             channels = parse_channels(args.ch)
             probe = probe_stack.enter_context(SaleaeProbe(
-                channels, args.sample_rate, args.threshold, args.simulate))
+                channels, args.sample_rate, args.threshold, args.simulate, args.logic2))
         except (ValueError, ProbeError) as exc:
             sys.exit(f"[bus] Saleae: {exc}")
         print(f"  Saleae    {probe.model}, {args.sample_rate / 1e6:g} MS/s · "

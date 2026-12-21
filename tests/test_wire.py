@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -392,3 +393,59 @@ def test_phantom_motherboard_ports_are_hidden():
     ghosts = [P(device=f"/dev/ttyS{i}", hwid="n/a") for i in range(3)]
     assert real_ports([*ghosts, usb]) == [usb]
     assert real_ports(ghosts) == ghosts              # si no hi ha res mes, es mostren
+
+
+def test_capture_through_an_already_running_logic2(tmp_path):
+    """--logic2 es connecta a un servidor que ja corre (aqui, el sense finestra)."""
+    automation = pytest.importorskip("saleae.automation")
+    from rs485_labtest.probe import ProbeError, SaleaeProbe
+    from rs485_labtest.wire import load_capture
+
+    with pytest.raises(ProbeError, match="Obre'l amb"):
+        with SaleaeProbe({0: "c.DI"}, logic2=True, port=10987):
+            pass
+    with automation.Manager.launch(headless=True, port=10988, connect_timeout_seconds=40):
+        with SaleaeProbe({0: "c.DI", 2: "c.DE"}, simulate=True, logic2=True,
+                         port=10988) as probe:
+            for name in ("a", "b"):              # la segona tanca la primera
+                with probe.capture(str(tmp_path / name)):
+                    time.sleep(0.3)
+            assert probe._shown is not None      # l'ultima es queda a la vista
+    assert list(load_capture(str(tmp_path / "b"))) == ["c.DI", "c.DE"]
+    assert (tmp_path / "b" / "captura.sal").stat().st_size > 0
+
+
+# ------------------------------------------------------------------ dibuix
+def test_strip_draws_levels_edges_and_busy_parts():
+    from rs485_labtest.wire import strip
+
+    s = Signal(1, [2.5, 6.5, 8.1, 8.2, 8.3], 10.0)     # baixa, puja, i un tram atapeit
+    top, bottom = strip(s, 0.0, 10.0, cols=10)
+    assert top == "──┐   ┌─█ "
+    assert bottom == "  └───┘ █─"
+
+
+def test_waveforms_show_the_exchange_the_first_byte_and_the_release():
+    sc = Scene()
+    r, _ = analyze(sc.signals(hold=25e-6), sc.trace, 115200)
+    titles = [w["title"] for w in r["waves"]]
+    assert titles[0].startswith("intercanvi sencer amb el mòdul 1")
+    assert "0xA5" in titles[1] and titles[2] == "conv2.DE deixant anar el bus"
+    assert set(r["waves"][0]["rows"]) == set(sc.signals())
+    # 0xA5 = 1010 0101: start a 0, i despres 1 0 1 0 0 1 0 1 i stop
+    top, _ = r["waves"][1]["rows"]["conv1.RO"]
+    bits = "".join("1" if top[round((i + 1.5) * len(top) / 12)] == "─" else "0"
+                   for i in range(10))
+    assert bits == "0101001011"
+
+
+def test_a_failed_exchange_is_shown_first():
+    sc = Scene()
+    r, _ = analyze(sc.signals(lost_rsp=(10,)), sc.trace, 115200)
+    assert "FALLADA" in r["waves"][0]["title"]
+
+
+def test_raw_signal_is_shown_when_nothing_is_recognised():
+    sc = Scene()
+    r, _ = analyze({"conv.DI": wave([(1e-3, b"\x00\x01\x02")], 9600)}, sc.trace, 115200)
+    assert "en brut" in r["waves"][0]["title"]

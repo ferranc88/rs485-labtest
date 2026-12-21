@@ -71,15 +71,14 @@ class FakeSaleae:
             seen = [p for p in list(self.master.trace or [])
                     if window[0] <= p["t"] <= window[1]]
             sc = Scene(n=0, baud=self.cable_baud(self.master.ser.baudrate))
-            t, last = 2e-3, None
+            t, last, wire = 2e-3, None, 0.0
             for p in seen:
                 req = bytes.fromhex(p["req"])
                 rsp = build_frame(T_BUS_RSP, p["seq"], ADDR.pack(p["addr"], OP_POLL)
                                   + filler(p["addr"], p["seq"], p["resp"]))
-                wire = sc.length(req) + 3e-4 + sc.length(rsp)
                 if last is not None:          # la pausa de veritat entre interrogacions
                     t += max(5e-4, p["t"] - last - wire)
-                last = p["t"]
+                last, wire = p["t"], sc.length(req) + 3e-4 + sc.length(rsp)
                 sc.reqs.append((t, req))
                 t += sc.length(req) + 3e-4
                 if p["status"] == "ok" or self.all_answers:
@@ -219,7 +218,7 @@ def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
     bus = PacedBus(2)
 
     class Probe(FakeSaleae):
-        def __init__(self, channels, rate, threshold, simulate):
+        def __init__(self, channels, *a):
             super().__init__(None)
 
         def __enter__(self):
