@@ -116,15 +116,15 @@ def test_left_alone_it_checks_again_and_reports(monkeypatch, tmp_path):
     class Window:
         def stop(self): ...
 
-        def photo(self):
-            return b"logic2"
-
     class Verifier:
         window, probe = Window(), fake_probe(ports)()
         freeze = None
 
         def show_live(self, baud, stop):
             stop.wait()
+
+        def still(self, baud):
+            return b"logic2"
 
     # cada captura falsa nomes ensenya el que s'ha enviat mentre durava
     real = inject.send_messages
@@ -143,37 +143,46 @@ def test_left_alone_it_checks_again_and_reports(monkeypatch, tmp_path):
     assert len(res) == 1 and res[0]["checks"] >= 3 and res[0]["conv_ok"] is True
     assert sum("comprovació: True" in s for s in said) == res[0]["checks"] - 1
     assert len(phone.texts) == 1 and phone.texts[0].startswith("✅ SÍ")
-    assert phone.photos[0] == ("El Logic 2 ara mateix", b"logic2")
+    assert phone.photos[0][1] == b"logic2" and "Logic 2" in phone.photos[0][0]
 
 
-def test_a_bloated_logic2_is_reopened_while_the_test_goes_on(monkeypatch, tmp_path):
-    log = []
+class LiveWindow:
+    def __init__(self, name, log):
+        self.name, self.log, self.view_ms = name, log, 0
 
-    class Window:
-        def __init__(self, name):
-            self.name, self.view_ms = name, 0
+    def only_frames(self, names): ...
 
-        def only_frames(self, names): ...
+    def zoom(self): ...
 
-        def record(self):
-            log.append(f"{self.name} grava")
-            return True
+    def photo(self):
+        return b"foto"
 
-        def stop(self):
-            log.append(f"{self.name} atura")
+    def record(self):
+        self.log.append(f"{self.name} grava")
+        return True
 
+    def stop(self):
+        self.log.append(f"{self.name} atura")
+
+
+def live_verifier(tmp_path, log):
     class Probe(fake_probe([Cable()])):
         port = 1
 
         def reconnect(self):
             log.append("connecta")
 
-    stop = threading.Event()
+    v = StepVerifier(Probe({3: "C.RO"}), None, str(tmp_path), window=LiveWindow("vell", log))
+    v.say = log.append
+    return v
+
+
+def test_a_bloated_logic2_is_reopened_while_the_test_goes_on(monkeypatch, tmp_path):
+    log, stop = [], threading.Event()
     monkeypatch.setattr(saleae_live, "LIVE_S", 0.2)
     monkeypatch.setattr(saleae_live, "is_bloated", lambda: "connecta" not in log)
-    monkeypatch.setattr(saleae_live, "reopen_window", lambda port: (Window("nou"), ""))
-    v = StepVerifier(Probe({3: "C.RO"}), None, str(tmp_path), window=Window("vell"))
-    v.say = log.append
+    monkeypatch.setattr(saleae_live, "reopen_window", lambda port: (LiveWindow("nou", log), ""))
+    v = live_verifier(tmp_path, log)
     threading.Timer(1.2, stop.set).start()
     try:
         v.show_live(115200, stop)
@@ -182,6 +191,35 @@ def test_a_bloated_logic2_is_reopened_while_the_test_goes_on(monkeypatch, tmp_pa
     assert log[:2] == ["vell grava", "vell atura"] and "omplia la memòria" in log[2]
     assert log[3:5] == ["connecta", "nou grava"] and log[-1] == "nou atura"
     assert v.probe.bitrate == 115200
+
+
+def test_logic2_rests_when_nobody_looks_and_v_wakes_it(monkeypatch, tmp_path):
+    log, stop = [], threading.Event()
+    monkeypatch.setattr(saleae_live, "WATCH_S", 0.4)
+    monkeypatch.setattr(saleae_live, "is_bloated", lambda: False)
+    v = live_verifier(tmp_path, log)
+    timers = [threading.Timer(1.0, v.freeze), threading.Timer(2.6, stop.set)]
+    try:
+        for t in timers:
+            t.start()
+        v.show_live(115200, stop)
+        assert [x for x in log if "grava" in x or "atura" in x] == \
+            ["vell grava", "vell atura"] * 2
+        assert sum("descansa" in x for x in log) == 2 and "   Logic 2 en directe" in log
+        # despres d'una comprovacio, a la mateixa velocitat, segueix descansant
+        log.clear()
+        stop.clear()
+        threading.Timer(0.3, stop.set).start()
+        v.show_live(115200, stop)
+        assert log == []
+        # a una altra, algu mira: torna al directe
+        stop.clear()
+        threading.Timer(0.2, stop.set).start()
+        v.show_live(57600, stop)
+        assert log == ["vell grava", "vell atura"]
+        assert v.still(57600) == b"foto"
+    finally:
+        v.close()
 
 
 def test_when_logic2_is_bloated(monkeypatch):

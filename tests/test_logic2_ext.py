@@ -178,3 +178,20 @@ def test_the_real_logic2_accepts_our_analyzers(tmp_path, stopbits):
             time.sleep(0.2)
             cap.stop()
             add_analyzers(cap, {1: "C.DE", 3: "C.RO"}, 57600, stopbits)
+
+
+def test_the_table_is_cleaned_only_once_per_tab():
+    from rs485_labtest.logic2 import Logic2Window
+
+    w = Logic2Window.__new__(Logic2Window)
+    w._cleaned, clicks, title = None, [], ["Session 1"]
+    w._js = lambda e: title[0] if e == "document.title" else True
+    w._wait_for = lambda *a: True
+    w._click = lambda e, button="left": clicks.append(button) or True
+    w._cdp = lambda *a, **k: {}
+    w.only_frames(["C.RO"])
+    w.only_frames(["C.RO"])
+    assert clicks == ["right", "left"]
+    title[0] = "Session 2"
+    w.only_frames(["C.RO"])
+    assert clicks == ["right", "left"] * 2

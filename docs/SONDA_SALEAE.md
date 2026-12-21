@@ -181,6 +181,8 @@ rs485-labtest injecta --port /dev/ttyUSB0 --manual \
 - Es pot deixar sol a una velocitat. Ho torna a comprovar cada 5 minuts (3 segons cada
   cop) i, si Telegram està configurat, envia un report cada hora amb dues imatges. Es
   canvia amb `--report-every MINUTS`; 0 = cap.
+- El Logic 2 grava en directe 10 minuts i després descansa, per no omplir la RAM; el test
+  no s'atura. `v` el torna a posar en directe.
 
 ### El Logic 2 al costat, en directe i amb analitzadors
 

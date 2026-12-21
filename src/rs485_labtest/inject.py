@@ -474,8 +474,6 @@ def _keep_going(ser: Transport, verifier: Any, total: dict[str, Any], keys: Keys
             seq = last[-1]["seq"]
         if keys.ready():
             return total
-        photo = verifier.window.photo() if report is not None and report.due() \
-            and verifier.window is not None else None
         try:
             r, signals = measure(seq + 1)
         except (OSError, ProbeError) as exc:         # sol durant dies: que no s'aturi per aixo
@@ -495,7 +493,8 @@ def _keep_going(ser: Transport, verifier: Any, total: dict[str, Any], keys: Keys
             report.count(r["sent"])
             if report.due():
                 report.send([
-                    ("El Logic 2 ara mateix", photo),
+                    ("El Logic 2, amb la captura d'aquesta comprovació",
+                     verifier.still(ser.baudrate)),
                     ("El començament d'un missatge, al driver del màster i al del mòdul",
                      draw(signals, ser.baudrate, f"{ser.baudrate} bps · "
                           f"{time.strftime('%d/%m/%Y %H:%M')}"))])

@@ -8,6 +8,13 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-21
+
+### Changed
+- `injecta`, per a proves de dies: el Logic 2 grava en directe els primers 10 minuts de
+  cada velocitat i després descansa, perquè gravant sempre omplia la RAM. El test i les
+  comprovacions continuen; `v` el torna a posar en directe.
+
 ## [0.15.0] - 2026-12-21
 
 ### Added

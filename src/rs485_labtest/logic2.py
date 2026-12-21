@@ -235,6 +235,7 @@ class Logic2Window:
         self._ws: Any = websocket.create_connection(url, timeout=10, suppress_origin=True)
         self._n = 0
         self.view_ms = view_ms
+        self._cleaned: str | None = None        # pestanya amb la taula ja neta
         self.tabs: list[str] = []   # les nostres gravacions, de mes vella a mes nova
 
     def _cdp(self, method: str, **params: Any) -> dict[str, Any]:
@@ -321,6 +322,9 @@ class Logic2Window:
     def only_frames(self, names: list[str]) -> None:
         """Obre la taula i en treu els bytes solts: nomes hi queden les trames."""
         try:
+            tab = self._js("document.title")
+            if tab and tab == self._cleaned:
+                return                  # l'opcio es commuta: un segon cop els hi tornaria
             if not self._wait_for("Analyzers", 0.2):
                 self._click("[...document.querySelectorAll('[data-testid]')].find(e=>"
                             "/analyzer/i.test(e.dataset.testid)&&"
@@ -340,6 +344,7 @@ class Logic2Window:
                 self._cdp("Input.dispatchKeyEvent", type="keyUp", key="Escape",
                           code="Escape", windowsVirtualKeyCode=27)
                 time.sleep(0.15)
+            self._cleaned = tab
         except Exception:           # nomes es comoditat
             pass
 

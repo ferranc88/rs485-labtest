@@ -13,6 +13,7 @@ programa gravi en directe la resta de l'estona.
 from __future__ import annotations
 
 import json
+import math
 import multiprocessing
 import os
 import shutil
@@ -29,6 +30,7 @@ from .logic2 import is_bloated, reopen_window, view_for
 from .wire import analyze, cable_text, load_capture, pc_signal, verdict
 
 LIVE_S = 60.0                       # al Logic 2, cada quan es torna a comencar la gravacio
+WATCH_S = 600.0                     # en directe com a molt; despres descansa fins que es demana
 MEASURE_S = 3.0                     # amb el Logic 2: captura de mesura de cada esglao
 MIN_CAPTURE_S = 0.15
 BACKLOG = 3                         # si n'hi ha mes per analitzar, el PC no dona l'abast
@@ -95,6 +97,7 @@ class StepVerifier:
         self.error: BaseException | None = None
         self._freeze = threading.Event()       # l'operador vol congelar o descongelar
         self.say: Callable[[str], None] = print
+        self._watch: tuple[int, float] = (0, 0.0)   # (velocitat, fins quan es mira en directe)
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -182,30 +185,71 @@ class StepVerifier:
         return not stop.is_set() and bool(self.window.record())
 
     def show_live(self, baud: int, stop: threading.Event) -> None:
-        """Posa el Logic 2 en directe fins a ``stop``, sense fer cap mesura."""
+        """Posa el Logic 2 en directe fins a ``stop``, sense fer cap mesura.
+
+        Gravar sempre ompliria la memoria: passats ``WATCH_S`` sense que ningu ho
+        demani, descansa. ``freeze`` (la tecla v) el desperta.
+        """
+        if self.window is None:
+            return
         try:
-            if self._start_live(baud, stop):
-                self._live(stop, baud)
+            if self._watch[0] != baud:                 # velocitat nova: algu mira
+                self._watch = (baud, time.monotonic() + WATCH_S)
+            while not stop.is_set():
+                if time.monotonic() < self._watch[1]:
+                    if not self._start_live(baud, stop):
+                        return
+                    self._live(stop, baud, self._watch[1])
+                    if stop.is_set() or time.monotonic() < self._watch[1]:
+                        return
+                    self.say("   el Logic 2 descansa per no omplir la RAM (el test continua). "
+                             "v = tornar-lo a veure en directe")
+                if is_bloated():
+                    self._reopen(baud)
+                self._freeze.clear()
+                while not stop.wait(0.1):
+                    if self._freeze.is_set():
+                        self._freeze.clear()
+                        self._watch = (baud, time.monotonic() + WATCH_S)
+                        self._prepare(baud)
+                        self.say("   Logic 2 en directe")
+                        break
         except Exception as exc:                       # que no mati el test
             self.say(f"   el Logic 2 no segueix en directe: {exc}")
 
-    def _reopen(self, baud: int, stop: threading.Event) -> None:
-        """El Logic 2 s'ha menjat la memoria: n'obre un de net i hi torna a gravar."""
+    def still(self, baud: int) -> bytes | None:
+        """Foto de l'ultima captura al Logic 2, apropada fins que es veuen els missatges."""
+        if self.window is None:
+            return None
+        try:
+            self.window.view_ms = view_for(baud)
+            self.window.only_frames([n for n in getattr(self.probe, "channels", {}).values()
+                                     if not n.endswith(".DE")])
+            self.window.zoom()
+            time.sleep(1.0)                            # que acabi de dibuixar
+            return bytes(self.window.photo() or b"") or None
+        except Exception:                              # el report surt igualment, sense foto
+            return None
+
+    def _prepare(self, baud: int) -> None:
+        """Una captura de no res, perque hi quedin posats els analitzadors."""
+        self.probe.bitrate = baud
+        sub = os.path.join(self.folder, "preparat")
+        with self.probe.capture(sub):
+            time.sleep(0.3)
+        shutil.rmtree(sub, ignore_errors=True)
+
+    def _reopen(self, baud: int) -> None:
+        """El Logic 2 s'ha menjat la memoria: n'obre un de net."""
         self.say("   torno a obrir el Logic 2, que omplia la memòria (el test continua)")
         window, why = reopen_window(self.probe.port)
         if window is None:
             raise RuntimeError(why)
         self.window = window
         self.probe.reconnect()
-        self.probe.bitrate = baud
-        # una captura de no res, perque hi quedin posats els analitzadors
-        sub = os.path.join(self.folder, "reobert")
-        with self.probe.capture(sub):
-            time.sleep(0.3)
-        shutil.rmtree(sub, ignore_errors=True)
-        self._start_live(baud, stop)
+        self._prepare(baud)
 
-    def _live(self, stop: threading.Event, baud: int) -> None:
+    def _live(self, stop: threading.Event, baud: int, until: float = math.inf) -> None:
         """El Logic 2 grava fins que s'acaba l'estona, sense omplir la memoria."""
         self._freeze.clear()
         frozen = False
@@ -221,10 +265,13 @@ class StepVerifier:
                     self.window.record()
                     since = time.monotonic()
                     self.say("   Logic 2 en directe")
+            elif not frozen and time.monotonic() >= until:
+                break
             elif not frozen and time.monotonic() - since > LIVE_S:
                 self.window.stop()
                 if is_bloated():
-                    self._reopen(baud, stop)
+                    self._reopen(baud)
+                    self._start_live(baud, stop)
                 else:
                     self.window.record()
                 since = time.monotonic()
