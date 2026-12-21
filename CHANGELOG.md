@@ -8,6 +8,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.13.1] - 2026-12-21
+
+### Fixed
+- L'analitzador de trames no arrencava: el Logic 2 no reconeixia el paràmetre de la
+  velocitat. Ara un test el prova contra el servidor de debò.
+
 ## [0.13.0] - 2026-12-21
 
 ### Added

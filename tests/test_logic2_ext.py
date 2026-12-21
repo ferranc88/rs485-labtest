@@ -107,7 +107,7 @@ def test_analyzers_go_on_data_signals_at_the_right_speed():
                       {"Input Channel": 3, "Bit Rate (Bits/s)": 230400,
                        "Stop Bits": "2 Stop Bits"}),
                      (FRAMES, "C.RO trames", "C.RO bytes",
-                      {"Velocitat demanada (bps)": 230400})]
+                      {"baud": 230400})]
 
 
 def test_only_the_last_recordings_stay_open():
@@ -157,3 +157,24 @@ def test_a_bloated_logic2_is_reopened(monkeypatch):
     monkeypatch.setattr(logic2, "_close_logic2", lambda: log.append("tancat"))
     monkeypatch.setattr(logic2, "find_logic2", lambda: None)
     assert "no trobo" in logic2.open_logic2(1) and log == ["tancat"]
+
+
+@pytest.mark.parametrize("stopbits", [1, 2])
+def test_the_real_logic2_accepts_our_analyzers(tmp_path, stopbits):
+    """Contra el servidor de debo: un Logic 2 fals s'empassa qualsevol parametre."""
+    import time
+
+    automation = pytest.importorskip("saleae.automation")
+    from rs485_labtest.logic2 import add_analyzers
+
+    with automation.Manager.launch(headless=True, port=10990 + stopbits,
+                                   connect_timeout_seconds=40) as m:
+        dev = next(d for d in m.get_devices(include_simulation_devices=True)
+                   if d.device_type.name == "LOGIC_8")
+        with m.start_capture(device_id=dev.device_id,
+                             device_configuration=automation.LogicDeviceConfiguration(
+                                 enabled_digital_channels=[1, 3],
+                                 digital_sample_rate=25_000_000)) as cap:
+            time.sleep(0.2)
+            cap.stop()
+            add_analyzers(cap, {1: "C.DE", 3: "C.RO"}, 57600, stopbits)

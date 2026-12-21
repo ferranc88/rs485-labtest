@@ -27,7 +27,7 @@ OPTIONS = ("--automation", "--ozone-platform=x11", "--ignore-gpu-blocklist",
 EXTENSION = str(Path(__file__).with_name("logic2_ext"))
 KEEP_TABS = 5                      # gravacions que es queden obertes per tornar-hi
 FRAMES = "Trames rs485-labtest"    # el nostre analitzador (logic2_ext)
-ASKED = "Velocitat demanada (bps)"
+ASKED = "baud"                     # el parametre: el nom de l'atribut, no l'etiqueta
 # Els analitzadors en directe guarden cada byte i no en deixen anar cap: una hora
 # seguida arriba a 4 GB. Per aixo es torna a comencar cada poc.
 MAX_LOGIC2_MB = 1800               # si ja en gasta mes, s'obre de nou
