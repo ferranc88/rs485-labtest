@@ -8,9 +8,10 @@ import pytest
 from rs485_labtest import cli
 from rs485_labtest.bus import BusMaster
 from rs485_labtest.bus_stress import INSTALLS
-from rs485_labtest.generate import generate, table
+from rs485_labtest.generate import answers, conclusion, generate, table
 from rs485_labtest.saleae_live import StepVerifier
 from rs485_labtest.transport import BaudNotSupported
+from rs485_labtest.wire import pc_signal
 from rs485_labtest.wizard import build_namespace
 from test_saleae_live import FakeSaleae, PacedBus
 
@@ -66,6 +67,7 @@ def test_a_speed_the_adapter_refuses_is_skipped():
     assert opened == [115200] and rows[0]["error"] == "230400 no"
     lines = table(rows, {1: "A", 2: "B"})
     assert "230400 no" in lines[2] and "100.0% de" in lines[3]
+    assert conclusion(rows) == []                     # sense Saleae no es pot dir res del PC
 
 
 def test_loop_repeats_until_ctrl_c():
@@ -96,7 +98,10 @@ def test_the_table_unmasks_a_module_at_another_speed(tmp_path):
     finally:
         v.close()
     assert rows[0]["wire"]["ok"] and not rows[1]["wire"]["ok"]
-    assert "(+6.7%)" in table(rows, {1: "A", 2: "B"})[3]
+    good, bad = table(rows, {1: "A", 2: "B"})[2:4]
+    assert "| SÍ: demanat 115200, mesurat 1152" in good and "idèntics, byte a byte" in good
+    assert "| **NO**: la velocitat real és 1536" in bad and "(+6.7%)" in bad
+    assert "NO genera el que toca a 144000 bps" in conclusion(rows)[0]
 
 
 def test_cli_without_saleae(monkeypatch, tmp_path, capsys):
@@ -107,8 +112,8 @@ def test_cli_without_saleae(monkeypatch, tmp_path, capsys):
     cli.main(["genera", "--port", "M", "--slave-ports", "A", "B", "--bauds", "57600", "115200",
               "--seconds", "0.3", "--label", "t", "--outdir", str(tmp_path)])
     assert started == [(1, 57600), (2, 57600), (1, 115200), (2, 115200)]
-    assert "| 115200 bps | 100.0% de" in capsys.readouterr().out
-    assert "57600 bps" in open(glob.glob(str(tmp_path / "genera_t_*.md"))[0],
+    assert "| 115200 | sense Saleae | 100.0% de" in capsys.readouterr().out
+    assert "| 57600 |" in open(glob.glob(str(tmp_path / "genera_t_*.md"))[0],
                                encoding="utf-8").read()
 
 
@@ -140,3 +145,30 @@ def test_logic2_is_found_and_reported_when_missing(monkeypatch, tmp_path):
     exe.write_text("x")
     exe.chmod(0o755)
     assert logic2.find_logic2() == str(exe)
+
+
+# ------------------------------------------------------------------ respostes clares
+def _part(seen=60, expected=60, baud=230400.0, worst=8.0):
+    return dict(point="C.RO", seen=seen, expected=expected, baud=baud, worst_pct=worst)
+
+
+def test_the_pc_is_judged_apart_from_the_modules():
+    """Els moduls fallen la meitat, pero el que genera el PC es perfecte."""
+    pc = pc_signal([_part(), None, _part(40, 40, 231000.0)], 230400)
+    assert pc["ok"] and (pc["seen"], pc["expected"]) == (100, 100)
+    row = dict(baud=230400, error=None, wire=dict(pc=pc), nodes={1: dict(tx=100, ok=52)})
+    lines = answers(row)
+    assert lines[0].endswith("SÍ ✔") and lines[2].endswith("NO ✖")
+    assert "de C.RO cap enllà, no del PC" in conclusion([row])[1]
+
+
+@pytest.mark.parametrize("parts,why", [
+    ([_part(seen=59)], "1 de 60 missatges no hi arriben idèntics"),
+    ([_part(baud=236000.0)], "la velocitat real és 236000 bps (+2.4%)"),
+    ([_part(worst=41.0)], "els bits surten deformats (41% d'un bit)"),
+    ([], "no hi veu cap missatge del PC"),
+    ([_part(seen=0, baud=None, worst=None)], "no hi veu cap missatge del PC"),
+])
+def test_anything_wrong_in_the_signal_is_a_no_with_its_reason(parts, why):
+    pc = pc_signal(parts, 230400)
+    assert not pc["ok"] and why in "; ".join(pc["why"])

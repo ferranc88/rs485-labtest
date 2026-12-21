@@ -140,6 +140,16 @@ rs485-labtest genera --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0
     --ch 1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO --loop
 ```
 
+A cada velocitat respon dues preguntes per separat:
+
+- **El PC genera el que toca?** Ho diu el Saleae al primer punt on veu les preguntes:
+  la velocitat real és a menys d'un 1 % de la demanada, tots els missatges que el test
+  diu que ha enviat hi són idèntics byte a byte, i els bits no surten deformats.
+- **Els mòduls contesten?** Si aquí diu NO i a dalt diu SÍ, el problema no és del PC.
+
+Per comprovar-ho amb el màxim de missatges, `--headless`: no obre el Logic 2 i mesura
+tota l'estona, no només els primers 3 s de cada velocitat.
+
 En acabar (o amb Ctrl-C) surt una taula amb el que ha contestat cada mòdul i a
 quina velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un
 parell de segons sense senyal entre l'una i l'altra).

@@ -481,7 +481,8 @@ def generation(by_name: dict[str, Point], route: Route, trace: list[dict[str, An
         name = route.req[0]
         bits = points[name]["req"]["bits"]
         out["req"] = dict(point=name, seen=points[name]["req"]["seen"], expected=len(trace),
-                          baud=bits["baud"] if bits else None)
+                          baud=bits["baud"] if bits else None,
+                          worst_pct=bits["worst_pct"] if bits else None)
     for addr, path in route.rsp.items():
         if path:
             pt = by_name[path[0]]
@@ -561,19 +562,39 @@ def verdict(r: dict[str, Any], baud: int, gap_ms: float, tolerance_pct: float = 
     return not notes, notes
 
 
-def cable_speeds(wire: dict[str, Any], baud: int) -> str:
-    """Qui parla i a quina velocitat, vist al cable."""
-    g = wire.get("generated")
-    if not g:
-        return "; ".join(wire.get("notes", [])) or "res"
+# Un receptor llegeix cada bit pel mig: tolera fins a uns 2 % de velocitat entre tots
+# dos extrems, i un flanc desplacat gairebe mig bit. Es demana amb marge.
+GOOD_BAUD_PCT = 1.0
+GOOD_EDGE_PCT = 30.0
 
-    def speed(x: dict[str, Any] | None) -> str:
-        if not x or not x["baud"]:
-            return "no se la veu"
-        return f"{x['baud']:.0f} bps ({100 * (x['baud'] / baud - 1):+.1f}%)"
 
-    return " · ".join([f"central {speed(g['req'])}",
-                       *(f"mòdul {a} {speed(x)}" for a, x in g["rsp"].items())])
+def pc_signal(captures: list[dict[str, Any] | None], baud: int) -> dict[str, Any]:
+    """El PC genera el que toca? Resposta unica a partir de totes les captures.
+
+    Nomes mira les preguntes, que son el que genera el PC, i al primer punt on el
+    Saleae les veu. Que els moduls contestin o no, aqui no hi compta.
+    """
+    parts = [p for p in captures if p]
+    seen = sum(p["seen"] for p in parts)
+    expected = sum(p["expected"] for p in parts)
+    speeds = [(p["baud"], p["seen"]) for p in parts if p["baud"]]
+    out: dict[str, Any] = dict(ok=False, seen=seen, expected=expected, baud=None, dev_pct=None,
+                               worst_pct=None, point=parts[0]["point"] if parts else None,
+                               why=[])
+    if not expected or not speeds:
+        out["why"].append("el Saleae no hi veu cap missatge del PC: revisa la punta i la massa")
+        return out
+    out["baud"] = sum(b * n for b, n in speeds) / sum(n for _, n in speeds)
+    out["dev_pct"] = 100 * (out["baud"] / baud - 1)
+    out["worst_pct"] = max(p["worst_pct"] for p in parts if p["baud"])
+    if abs(out["dev_pct"]) > GOOD_BAUD_PCT:
+        out["why"].append(f"la velocitat real és {out['baud']:.0f} bps ({out['dev_pct']:+.1f}%)")
+    if seen < expected:
+        out["why"].append(f"{expected - seen} de {expected} missatges no hi arriben idèntics")
+    if out["worst_pct"] > GOOD_EDGE_PCT:
+        out["why"].append(f"els bits surten deformats ({out['worst_pct']:.0f}% d'un bit)")
+    out["ok"] = not out["why"]
+    return out
 
 
 def cable_text(r: dict[str, Any]) -> str:

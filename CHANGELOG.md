@@ -8,6 +8,13 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
+### Added
+- `genera` respon per separat, amb SÍ o NO, **si el PC genera el que toca** (ho mesura
+  el Saleae: velocitat, missatges idèntics byte a byte i forma dels bits) i **si els
+  mòduls contesten**. Al final ho conclou en una frase.
+
 ## [0.10.2] - 2026-12-21
 
 ### Fixed

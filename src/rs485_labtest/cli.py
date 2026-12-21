@@ -705,7 +705,7 @@ def _run_genera(args: argparse.Namespace) -> None:
     """Comunicacio sostinguda a cada velocitat, amb el panell del Saleae al davant."""
     import copy
 
-    from .generate import DEFAULT_BAUDS, generate, table
+    from .generate import DEFAULT_BAUDS, conclusion, generate, table
 
     inst = INSTALLS[args.install]
     args.parity = args.parity or inst.parity
@@ -733,7 +733,7 @@ def _run_genera(args: argparse.Namespace) -> None:
     with _saleae_verifier(args, base + "_saleae") as verifier:
         rows = generate(session, bauds, args.seconds, inst, verifier, args.loop)
 
-    lines = table(rows, names)
+    lines = [*table(rows, names), "", *conclusion(rows)]
     with open(base + ".md", "w", encoding="utf-8") as f:
         f.write("\n".join([f"# Generador: {label}", "",
                            f"- **Central:** {args.port}",

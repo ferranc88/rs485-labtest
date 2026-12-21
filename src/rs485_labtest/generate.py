@@ -11,6 +11,7 @@ partida: per provar limits va be, per mirar un senyal que falla, no.
 
 from __future__ import annotations
 
+import sys
 from contextlib import AbstractContextManager
 from typing import Any, Callable
 
@@ -18,7 +19,6 @@ from .bus import BusMaster, NodeTally
 from .bus_stress import Install
 from .probe import probe_traffic
 from .transport import BaudNotSupported, PortUnavailable
-from .wire import cable_speeds
 
 DEFAULT_BAUDS = (57600, 115200, 230400, 307200, 460800)
 TIMEOUT_S = 0.06                   # curt: si falla, que segueixi havent-hi senyal al cable
@@ -86,26 +86,74 @@ def _one_speed(session: Callable[[int], AbstractContextManager[BusMaster]], baud
     row["nodes"] = {a: dict(tx=t.tx, ok=t.ok) for a, t in res["tally"].items()}
     if verifier is not None and not res["interrupted"]:
         row["wire"] = verifier.check(rec)
-    say("   " + "   ".join(f"mòdul {a}: {_share(t)}" for a, t in res["tally"].items()))
-    if row["wire"]:
-        say(f"   al cable: {cable_speeds(row['wire'], baud)}")
+    for ln in answers(row):
+        say("   " + ln)
     return row
 
 
+def _mark(ok: bool) -> str:
+    text = "SÍ ✔" if ok else "NO ✖"
+    return f"\033[1;{32 if ok else 31}m{text}\033[0m" if sys.stdout.isatty() else text
+
+
+def pc_text(pc: dict[str, Any], baud: int) -> str:
+    """Per que es diu que el PC genera (o no) el que toca."""
+    if not pc["ok"]:
+        return "; ".join(pc["why"])
+    return (f"demanat {baud}, mesurat {pc['baud']:.0f} bps ({pc['dev_pct']:+.1f}%) · "
+            f"{pc['seen']} de {pc['expected']} missatges idèntics, byte a byte")
+
+
+def answers(row: dict[str, Any]) -> list[str]:
+    """Les dues respostes d'una velocitat, cadascuna per separat."""
+    out = []
+    pc = (row["wire"] or {}).get("pc")
+    if pc:
+        out += [f"El PC genera el que toca?  {_mark(pc['ok'])}", f"    {pc_text(pc, row['baud'])}"]
+    nodes = {a: n for a, n in row["nodes"].items() if n["tx"]}
+    if nodes:
+        every = all(n["ok"] == n["tx"] for n in nodes.values())
+        out += [f"Els mòduls contesten?      {_mark(every)}", "    " + " · ".join(
+            f"mòdul {a} {100 * n['ok'] / n['tx']:.0f}% ({n['ok']} de {n['tx']})"
+            for a, n in nodes.items())]
+    return out
+
+
 def table(rows: list[dict[str, Any]], names: dict[int, str]) -> list[str]:
-    """Taula final (markdown): que s'ha demanat, que hi ha al cable i qui contesta."""
+    """Taula final (markdown): el PC per una banda i els moduls per l'altra."""
     addrs = list(names)
-    out = ["| Velocitat demanada | " + " | ".join(f"Mòdul {a} contesta" for a in addrs)
-           + " | Al cable |", "|---|" + "---|" * (len(addrs) + 1)]
+    out = ["| Velocitat | El PC genera el que toca? | " + " | ".join(
+        f"Mòdul {a} contesta" for a in addrs) + " |", "|---|---|" + "---|" * len(addrs)]
     for r in rows:
         if r["error"]:
-            out.append(f"| {r['baud']} bps |" + " - |" * len(addrs) + f" {r['error']} |")
+            out.append(f"| {r['baud']} | {r['error']} |" + " - |" * len(addrs))
             continue
-        cells = []
+        pc = (r["wire"] or {}).get("pc")
+        cells = [f"{'SÍ' if pc['ok'] else '**NO**'}: {pc_text(pc, r['baud'])}" if pc
+                 else "sense Saleae"]
         for a in addrs:
             n = r["nodes"].get(a, dict(tx=0, ok=0))
             cells.append(f"{100 * n['ok'] / n['tx']:.1f}% de {n['tx']}" if n["tx"] else "-")
-        out.append(f"| {r['baud']} bps | " + " | ".join(cells) + " | "
-                   + (cable_speeds(r["wire"], r["baud"]) if r["wire"] else "sense Saleae")
-                   + " |")
+        out.append(f"| {r['baud']} | " + " | ".join(cells) + " |")
+    return out
+
+
+def conclusion(rows: list[dict[str, Any]]) -> list[str]:
+    """Que se'n pot dir, en una o dues frases, sense haver d'interpretar res."""
+    checked = [r for r in rows if (r["wire"] or {}).get("pc")]
+    if not checked:
+        return []
+    bad = sorted({r["baud"] for r in checked if not r["wire"]["pc"]["ok"]})
+    if bad:
+        return ["El PC NO genera el que toca a " + ", ".join(map(str, bad)) + " bps. A aquestes "
+                "velocitats el resultat dels mòduls no diu res dels convertidors."]
+    point = checked[0]["wire"]["pc"]["point"]
+    total = sum(r["wire"]["pc"]["seen"] for r in checked)
+    out = [f"El PC genera el que toca a totes les velocitats provades: {total} missatges "
+           f"comprovats pel Saleae a {point}, tots idèntics i a la velocitat demanada."]
+    failing = sorted({r["baud"] for r in checked
+                      if any(n["ok"] < n["tx"] for n in r["nodes"].values())})
+    if failing:
+        out.append("Els mòduls fallen a " + ", ".join(map(str, failing)) + " bps. Com que a "
+                   f"{point} el senyal és bo, el problema és de {point} cap enllà, no del PC.")
     return out

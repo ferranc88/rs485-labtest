@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from .bus import BusMaster
-from .wire import analyze, cable_text, load_capture, verdict
+from .wire import analyze, cable_text, load_capture, pc_signal, verdict
 
 MEASURE_S = 3.0                     # amb el Logic 2: captura de mesura de cada esglao
 MIN_CAPTURE_S = 0.15
@@ -185,6 +185,8 @@ class StepVerifier:
         best = max(results, key=lambda r: r.get("polls", 0))
         return dict(ok=not bad and not self._skipped, notes=notes[:6], cable=best["cable"],
                     chunks=len(results), folder=self.folder,
+                    pc=pc_signal([(r.get("generated") or {}).get("req") for r in results],
+                                 int(rec["baud"])),
                     generated=best.get("generated"), enables=best.get("enables"))
 
     def close(self) -> None:
