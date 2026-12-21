@@ -185,9 +185,8 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.threshold = float(answers.get("threshold", 3.3))
         ns.de_active_low = bool(answers.get("de_active_low", False))
         ns.simulate = False
-        ns.logic2 = bool(answers.get("logic2", False))
         ns.saleae_chunk = float(answers.get("saleae_chunk", 2.0))
-        ns.no_panel = False
+        ns.headless = bool(answers.get("headless", False))
         ns.keep_captures = bool(answers.get("keep_captures", False))
         ns.laps = int(answers.get("laps", 1))
         ns.report_min = float(answers.get("report_min", 60.0))
@@ -215,8 +214,8 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.sample_rate = int(answers.get("sample_rate", 25_000_000))
         ns.threshold = float(answers.get("threshold", 3.3))
         ns.saleae_chunk = float(answers.get("saleae_chunk", 2.0))
-        ns.logic2 = bool(answers.get("logic2", False))
-        ns.de_active_low = ns.simulate = ns.no_panel = ns.keep_captures = False
+        ns.headless = bool(answers.get("headless", False))
+        ns.de_active_low = ns.simulate = ns.keep_captures = False
     return mode, ns
 
 
@@ -351,8 +350,7 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
              "i es comprova que el que diu el test (velocitat, pausa, trames) es el que "
              "hi ha al cable. Massa comuna i sense injectar mode comu.")
     if Confirm.ask("Verificar cada esglaó amb el Saleae?", default=False):
-        answers["ch"] = _ask_channels(console, "0=conv.DI 1=conv.DE 2=conv.RO")
-        answers["logic2"] = _ask_logic2(console)
+        answers["ch"] = _ask_channels(console, "1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO")
     if answers["loop"]:
         answers["report_min"] = FloatPrompt.ask("Informe cada quants minuts",
                                                 default=60.0)
@@ -446,8 +444,6 @@ def _ask_genera(console: Any, answers: dict[str, Any]) -> None:  # pragma: no co
                  "C = convertidor de la central, M1 = el del modul 1. Noms curts, que al "
                  "Logic 2 hi capiguen.")
         answers["ch"] = _ask_channels(console, "1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO")
-        answers["logic2"] = Confirm.ask(
-            "Obrir el Logic 2 al costat, amb el senyal en directe?", default=True)
     answers["label"] = Prompt.ask("Etiqueta", default="")
 
 

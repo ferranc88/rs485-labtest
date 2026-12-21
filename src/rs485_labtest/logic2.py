@@ -6,18 +6,25 @@ ha el Saleae, encara que el test es llanci per SSH.
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import socket
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
+from urllib.request import urlopen
 
 ENV_PATH = "RS485_LOGIC2"          # ruta del programa, si no es on s'espera
 # X11: sota Wayland cap programa pot col.locar la finestra d'un altre. I alli el
 # Logic 2 dona per dolentes grafiques que van be si no es fa cas de la llista.
-OPTIONS = ("--automation", "--ozone-platform=x11", "--ignore-gpu-blocklist")
+DEBUG_PORT = 9223                  # nomes escolta a 127.0.0.1
+OPTIONS = ("--automation", "--ozone-platform=x11", "--ignore-gpu-blocklist",
+           f"--remote-debugging-port={DEBUG_PORT}")
+EXTENSION = str(Path(__file__).with_name("logic2_ext"))
+FRAMES = "Trames rs485-labtest"    # el nostre analitzador (logic2_ext)
 
 
 def desktop_env() -> dict[str, str] | None:
@@ -129,3 +136,116 @@ def tile_right() -> bool:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+
+
+def add_analyzers(cap: Any, channels: dict[int, str], baud: int, stopbits: float = 1) -> None:
+    """Posa a cada senyal de dades els bytes i, a sobre, les nostres trames."""
+    for ch, name in channels.items():
+        if name.upper().endswith(".DE"):
+            continue
+        settings: dict[str, str | int] = {"Input Channel": ch, "Bit Rate (Bits/s)": baud}
+        if stopbits == 2:
+            settings["Stop Bits"] = "2 Stop Bits"
+        serial = cap.add_analyzer("Async Serial", label=f"{name} bytes", settings=settings)
+        cap.add_high_level_analyzer(EXTENSION, FRAMES, input_analyzer=serial,
+                                    label=f"{name} trames")
+
+
+class Logic2Window:
+    """Prem el boto de gravar del Logic 2.
+
+    L'API no deixa posar analitzadors mentre grava, ni tornar a gravar en una
+    pestanya que ja en te. El programa si: per aixo, un cop posats, s'engega des
+    del seu propi boto i descodifica en directe. Es fa pel port de depuracio de la
+    finestra, que no mou el ratoli ni toca cap altre programa.
+    """
+
+    BUTTON = '[class*="captureButtons"] [class*="mainToolbarItem"]'
+    UNITS = {"s": 1000.0, "ms": 1.0, "µs": 1e-3, "μs": 1e-3, "us": 1e-3}
+
+    def __init__(self, view_ms: float = 20.0, port: int = DEBUG_PORT) -> None:
+        import websocket  # paquet websocket-client
+
+        with urlopen(f"http://127.0.0.1:{port}/json", timeout=5) as r:
+            pages = json.load(r)
+        url = next(p["webSocketDebuggerUrl"] for p in pages if p["type"] == "page")
+        self._ws: Any = websocket.create_connection(url, timeout=10, suppress_origin=True)
+        self._n = 0
+        self.view_ms = view_ms
+
+    def _cdp(self, method: str, **params: Any) -> dict[str, Any]:
+        self._n += 1
+        self._ws.send(json.dumps(dict(id=self._n, method=method, params=params)))
+        while True:
+            reply = json.loads(self._ws.recv())
+            if reply.get("id") == self._n:
+                return dict(reply.get("result") or {})
+
+    def _js(self, expression: str) -> Any:
+        return self._cdp("Runtime.evaluate", expression=expression,
+                         returnByValue=True).get("result", {}).get("value")
+
+    def recording(self) -> bool:
+        # el boto es un quadrat (aturar) mentre grava i un triangle quan no
+        return bool(self._js(f"!!document.querySelector('{self.BUTTON} rect')"))
+
+    def _press(self, want: bool) -> bool:
+        if self.recording() != want:
+            box = self._js(f"(()=>{{const r=document.querySelector('{self.BUTTON}')"
+                           f".getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+            for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+                moved = kind == "mouseMoved"
+                self._cdp("Input.dispatchMouseEvent", type=kind, x=box[0], y=box[1],
+                          button="none" if moved else "left", clickCount=0 if moved else 1)
+        t_end = time.monotonic() + 5
+        while time.monotonic() < t_end:
+            if self.recording() == want:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def width_ms(self) -> float | None:
+        """Quant de temps es veu a la pantalla (ho diu la barra de sota)."""
+        text = self._js("[...document.querySelectorAll('[class*=\"footerButton\"]')]"
+                        ".map(e=>e.innerText).join('|')") or ""
+        found = re.search(r"([\d.]+)\s*(s|ms|µs|μs|us)\b", text)
+        return float(found[1]) * self.UNITS[found[2]] if found else None
+
+    def zoom(self) -> None:
+        """S'apropa fins que hi capiguen un parell d'intercanvis."""
+        size = self._js("[innerWidth, innerHeight]")
+        for _ in range(60):
+            now = self.width_ms()
+            if now is None or self.view_ms / 2 <= now <= self.view_ms:
+                return
+            self._cdp("Input.dispatchMouseEvent", type="mouseWheel", x=size[0] * 0.7,
+                      y=size[1] * 0.5, deltaX=0, deltaY=-120 if now > self.view_ms else 120)
+            time.sleep(0.05)
+
+    def record(self) -> bool:
+        """Grava en directe a la pestanya que hi ha davant. False si no s'ha pogut."""
+        try:
+            self.zoom()
+            return self._press(True)
+        except Exception:           # la finestra es per mirar: el test ha de continuar
+            return False
+
+    def stop(self) -> None:
+        try:
+            self._press(False)
+        except Exception:
+            pass
+
+
+def open_window(port: int) -> tuple[Logic2Window | None, str]:
+    """Obre el Logic 2 a la dreta. Retorna (finestra, '') o (None, que ha fallat)."""
+    problem = open_logic2(port)
+    if problem:
+        return None, problem
+    try:
+        return Logic2Window(), ""
+    except ImportError:
+        return None, "falta un paquet:  pip install websocket-client"
+    except Exception as exc:
+        return None, ("el Logic 2 que hi ha obert no es deixa controlar; tanca'l i ja "
+                      f"l'obrire jo ({type(exc).__name__})")

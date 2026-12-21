@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import closing, contextmanager
 from typing import Any, Callable
 
 from . import __version__
@@ -123,15 +123,14 @@ def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
                    help="el DE habilita a 0 en lloc d'a 1")
     p.add_argument("--simulate", action="store_true",
                    help="fa servir un Saleae simulat (per provar la instal.lacio)")
-    p.add_argument("--logic2", action="store_true",
-                   help="captura a traves del programa Logic 2, per veure-hi el senyal en "
-                        "directe. El mode genera l'obre sol i grava seguit; als altres ha "
-                        "d'estar obert amb --automation")
+    if not verify:
+        p.add_argument("--logic2", action="store_true",
+                       help="captura a traves del Logic 2 obert (amb --automation)")
     if verify:
         p.add_argument("--saleae-chunk", type=float, default=2.0, metavar="S",
                        help="segons de cada captura en directe (per defecte %(default)s)")
-        p.add_argument("--no-panel", action="store_true",
-                       help="no obris el panell del Saleae al costat (tmux) ni en una finestra")
+        p.add_argument("--headless", action="store_true",
+                       help="no obris el Logic 2: nomes mesura")
         p.add_argument("--keep-captures", action="store_true",
                        help="desa tambe les captures dels esglaons que coincideixen")
 
@@ -156,10 +155,6 @@ def build_parser() -> argparse.ArgumentParser:
                          "d'eco punt a punt")
 
     sub.add_parser("wizard", help="assistent interactiu: et pregunta i llança")
-    ppn = sub.add_parser("saleae-panell",
-                         help="pantalla en directe del Saleae mentre corre 'bus --ch ...'")
-    ppn.add_argument("--dir", default=None,
-                     help="carpeta de captures (per defecte, la mes recent de results/)")
     sub.add_parser("notify-test", help="prova la config de notificacions Telegram")
     sub.add_parser("notify-setup",
                    help="configura Telegram en aquest equip (demana el token sense "
@@ -672,13 +667,45 @@ def _run_sonda(args: argparse.Namespace) -> None:
     print(f"\nInforme: {analyze_folder(folder)}\nCaptures: {folder}")
 
 
+@contextmanager
+def _saleae_verifier(args: argparse.Namespace, folder: str) -> Iterator[Any]:
+    """El Saleae que verifica mentre corre el test; None si no s'ha demanat.
+
+    Si es pot, obre el Logic 2 a la dreta amb els canals i els analitzadors posats.
+    """
+    if not getattr(args, "ch", None):
+        yield None
+        return
+    from .logic2 import open_window
+    from .probe import LOGIC2_PORT, ProbeError, SaleaeProbe, parse_channels
+    from .saleae_live import StepVerifier
+
+    window = None
+    try:
+        channels = parse_channels(args.ch)
+        why = "has demanat --headless"
+        if not (args.headless or args.simulate):
+            window, why = open_window(LOGIC2_PORT)
+        with SaleaeProbe(channels, args.sample_rate, args.threshold, args.simulate,
+                         window is not None) as probe:
+            probe.stopbits = args.stopbits
+            print(f"  Saleae    {probe.model} · "
+                  + ", ".join(f"{i}={n}" for i, n in channels.items()))
+            print("  Logic 2   " + ("a la dreta, gravant en directe amb els analitzadors"
+                                    if window is not None else f"no s'obre: {why}"))
+            with closing(StepVerifier(probe, None, folder, args.parity, args.stopbits,
+                                      args.de_active_low, args.saleae_chunk,
+                                      args.keep_captures, window)) as verifier:
+                yield verifier
+    except (ValueError, ProbeError) as exc:
+        sys.exit(f"[Saleae] {exc}")
+
+
 def _run_genera(args: argparse.Namespace) -> None:
     """Comunicacio sostinguda a cada velocitat, amb el panell del Saleae al davant."""
     import copy
 
     from .generate import DEFAULT_BAUDS, generate, table
-    from .probe import LOGIC2_PORT, ProbeError, SaleaeProbe, parse_channels
-    from .saleae_live import StepVerifier, open_panel
 
     inst = INSTALLS[args.install]
     args.parity = args.parity or inst.parity
@@ -703,34 +730,7 @@ def _run_genera(args: argparse.Namespace) -> None:
         with _bus_session(s, names, 0) as (master, _slaves):
             yield master
 
-    with ExitStack() as stack:
-        verifier = None
-        if args.ch:
-            chunk = args.saleae_chunk
-            try:
-                channels = parse_channels(args.ch)
-                if args.logic2:
-                    from .logic2 import open_logic2
-                    problem = open_logic2(LOGIC2_PORT)
-                    if problem:
-                        raise ProbeError(problem)
-                    # una sola gravacio per velocitat: es veu passar el senyal seguit
-                    chunk = args.seconds + 30
-                probe = stack.enter_context(SaleaeProbe(
-                    channels, args.sample_rate, args.threshold, args.simulate, args.logic2))
-            except (ValueError, ProbeError) as exc:
-                sys.exit(f"[genera] Saleae: {exc}")
-            verifier = stack.enter_context(closing(StepVerifier(
-                probe, None, base + "_saleae", args.parity, args.stopbits,
-                args.de_active_low, chunk, args.keep_captures)))
-            shown = "" if args.no_panel else open_panel(base + "_saleae")
-            print(f"  Saleae    {probe.model} · "
-                  + ", ".join(f"{i}={n}" for i, n in channels.items()))
-            print("  Panell    " + (shown if shown else
-                                    "per veure'l, en un altre terminal:  "
-                                    "rs485-labtest saleae-panell"))
-            if args.logic2:
-                print("  Logic 2   a la meitat dreta de la pantalla, gravant en directe")
+    with _saleae_verifier(args, base + "_saleae") as verifier:
         rows = generate(session, bauds, args.seconds, inst, verifier, args.loop)
 
     lines = table(rows, names)
@@ -789,32 +789,11 @@ def _run_bus(args: argparse.Namespace) -> None:
     stats = LoopStats(label, inst.title, names)
     doc: dict[str, Any] | None = None
     dead: list[int] = []
-    probe_stack = ExitStack()
-    probe = None
-    if getattr(args, "ch", None):
-        from .probe import ProbeError, SaleaeProbe, parse_channels
-        try:
-            channels = parse_channels(args.ch)
-            probe = probe_stack.enter_context(SaleaeProbe(
-                channels, args.sample_rate, args.threshold, args.simulate, args.logic2))
-        except (ValueError, ProbeError) as exc:
-            sys.exit(f"[bus] Saleae: {exc}")
-        print(f"  Saleae    {probe.model}, {args.sample_rate / 1e6:g} MS/s · "
-              + ", ".join(f"{i}={n}" for i, n in channels.items())
-              + " · verifica cada esglao")
     # el Saleae es tanca l'ultim, tambe si falla obrir els ports
-    with probe_stack, _bus_session(args, names, seed) as (master, slaves):
-        verifier = None
-        if probe is not None:
-            from .saleae_live import StepVerifier, open_panel
-            live_dir = laps_path[:-len("_voltes.jsonl")] + "_saleae"
-            verifier = probe_stack.enter_context(closing(StepVerifier(
-                probe, master, live_dir, args.parity, args.stopbits, args.de_active_low,
-                args.saleae_chunk, args.keep_captures)))
-            shown = "" if args.no_panel else open_panel(live_dir)
-            print("  Panell    " + (shown if shown else
-                                    "per veure'l, en un altre terminal:  "
-                                    "rs485-labtest saleae-panell"))
+    with _saleae_verifier(args, laps_path[:-len("_voltes.jsonl")] + "_saleae") as verifier, \
+            _bus_session(args, names, seed) as (master, slaves):
+        if verifier is not None:
+            verifier.master = master
         opts = Options(nominal_s=args.nominal, step_s=args.duration,
                        soak_s=args.soak, max_baud=args.max_baud,
                        max_fer=args.max_fer, break_fer=args.break_fer)
@@ -1074,10 +1053,6 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.mode == "notify-setup":
         _notify_setup()
-        return
-    if args.mode == "saleae-panell":
-        from .saleae_live import run_panel
-        run_panel(args.dir)
         return
 
     if args.mode == "wizard":

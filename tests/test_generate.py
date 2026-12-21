@@ -1,7 +1,6 @@
 """Mode genera: comunicacio sostinguda a cada velocitat."""
 
 import glob
-import json
 from contextlib import contextmanager
 
 import pytest
@@ -10,10 +9,10 @@ from rs485_labtest import cli
 from rs485_labtest.bus import BusMaster
 from rs485_labtest.bus_stress import INSTALLS
 from rs485_labtest.generate import generate, table
-from rs485_labtest.saleae_live import LIVE_FILE, StepVerifier
+from rs485_labtest.saleae_live import StepVerifier
 from rs485_labtest.transport import BaudNotSupported
 from rs485_labtest.wizard import build_namespace
-from test_saleae_live import FakeSaleae, PacedBus, show
+from test_saleae_live import FakeSaleae, PacedBus
 
 
 def sessions(limit=None, refuse=()):
@@ -80,7 +79,7 @@ def test_loop_repeats_until_ctrl_c():
     assert [r["lap"] for r in rows] == [1, 2] and opened == [115200, 115200]
 
 
-def test_the_panel_follows_each_speed_and_the_table_unmasks_the_module(tmp_path):
+def test_the_table_unmasks_a_module_at_another_speed(tmp_path):
     session, _ = sessions()
     probe = FakeSaleae(None, cable_baud=lambda b: 153600 if b == 144000 else b)
     v = StepVerifier(probe, None, str(tmp_path), chunk_s=0.5)
@@ -96,10 +95,6 @@ def test_the_panel_follows_each_speed_and_the_table_unmasks_the_module(tmp_path)
                         say=lambda s: None)
     finally:
         v.close()
-    live = json.load(open(tmp_path / LIVE_FILE, encoding="utf-8"))
-    assert live["step"]["sequence"] == [115200, 144000] and live["step"]["position"] == 1
-    text = show(dict(live, finished=False), now=live["step"]["ends"] - 0.6)
-    assert "115200" in text and "queden 1 s" in text and "diem 144000 bps" in text
     assert rows[0]["wire"]["ok"] and not rows[1]["wire"]["ok"]
     assert "(+6.7%)" in table(rows, {1: "A", 2: "B"})[3]
 
@@ -132,41 +127,6 @@ def test_only_insist_keeps_talking_to_nobody(insist, cut):
 
 
 # ------------------------------------------------------------------ Logic 2
-def test_logic2_records_each_speed_in_one_go(monkeypatch, tmp_path):
-    """--logic2: s'obre sol i fa UNA gravacio per velocitat, que es la que es veu passar."""
-    seen = {}
-
-    class Verifier(StepVerifier):
-        def __init__(self, probe, master, folder, *a, **k):
-            seen["chunk"] = a[3]
-            raise SystemExit("prou")
-
-    class Probe:
-        model = "X"
-
-        def __init__(self, *a):
-            seen["logic2"] = a[4]
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    monkeypatch.setattr("rs485_labtest.logic2.open_logic2", lambda port: "")
-    monkeypatch.setattr("rs485_labtest.probe.SaleaeProbe", Probe)
-    monkeypatch.setattr("rs485_labtest.saleae_live.StepVerifier", Verifier)
-    argv = ["genera", "--port", "M", "--slave-ports", "A", "--seconds", "20", "--logic2",
-            "--ch", "1=C.DE", "2=C.DI", "3=C.RO", "--outdir", str(tmp_path)]
-    with pytest.raises(SystemExit):
-        cli.main(argv)
-    assert seen == dict(logic2=True, chunk=50.0)
-    monkeypatch.setattr("rs485_labtest.logic2.open_logic2", lambda port: "no el trobo")
-    with pytest.raises(SystemExit) as ei:
-        cli.main(argv)
-    assert "no el trobo" in str(ei.value.code)
-
-
 def test_logic2_is_found_and_reported_when_missing(monkeypatch, tmp_path):
     from rs485_labtest import logic2
 

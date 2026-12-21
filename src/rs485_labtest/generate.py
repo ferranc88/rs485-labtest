@@ -2,7 +2,7 @@
 
 No busca cap limit ni s'atura quan falla: parla amb un modul i amb l'altre, per
 torns, tanta estona com es demani a cada velocitat. Es el mode per tenir al
-davant el panell del Saleae (o un oscil.loscopi) mentre el bus treballa.
+davant el Logic 2 (o un oscil.loscopi) mentre el bus treballa.
 
 A cada velocitat els moduls s'arrenquen ja a aquella velocitat. El mode ``bus``
 els ho demana pel mateix bus, i si a la nova no senten res tornen a la de
@@ -11,7 +11,6 @@ partida: per provar limits va be, per mirar un senyal que falla, no.
 
 from __future__ import annotations
 
-import time
 from contextlib import AbstractContextManager
 from typing import Any, Callable
 
@@ -43,7 +42,7 @@ def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds:
                 say(f"\n== {baud} bps · {dwell_s:g} s"
                     + (f" · volta {lap}" if loop else "")
                     + f" · {k + 1} de {len(bauds)}")
-                row = _one_speed(session, baud, k, bauds, dwell_s, inst, verifier, say)
+                row = _one_speed(session, baud, dwell_s, inst, verifier, say)
                 row["lap"] = lap
                 rows.append(row)
                 if row.get("interrupted"):
@@ -54,19 +53,19 @@ def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds:
         return rows
 
 
-def _one_speed(session: Callable[[int], AbstractContextManager[BusMaster]], baud: int, k: int,
-               bauds: list[int], dwell_s: float, inst: Install, verifier: Any,
+def _one_speed(session: Callable[[int], AbstractContextManager[BusMaster]], baud: int,
+               dwell_s: float, inst: Install, verifier: Any,
                say: Callable[[str], None]) -> dict[str, Any]:
     row: dict[str, Any] = dict(baud=baud, nodes={}, wire=None, error=None)
     try:
         with session(baud) as master:
             master.timeout = TIMEOUT_S
-            rec = dict(stage="genera", value=baud, unit="bps", baud=baud, gap_ms=inst.gap_ms,
-                       sequence=bauds, position=k, ends=time.time() + dwell_s)
+            rec = dict(stage="genera", value=baud, unit="bps", baud=baud, gap_ms=inst.gap_ms)
 
             def tick(tally: dict[int, NodeTally], elapsed: float) -> None:
                 say(f"   {elapsed:4.0f}/{dwell_s:g} s   contesten: "
-                    + "   ".join(f"mòdul {a} {_share(t)}" for a, t in tally.items()))
+                    + "   ".join(f"mòdul {a} {_share(t)}" for a, t in tally.items())
+                    + f"   (va per la #{master.seq})")
 
             def talk() -> dict[str, Any]:
                 return master.run_traffic(probe_traffic, inst.gap_ms,

@@ -1,0 +1,13 @@
+{
+  "name": "rs485-labtest",
+  "apiVersion": "1.0.0",
+  "author": "Adilec",
+  "version": "1.0.0",
+  "description": "Trames del rs485-labtest: modul, numero de sequencia i CRC",
+  "extensions": {
+    "Trames rs485-labtest": {
+      "type": "HighLevelAnalyzer",
+      "entryPoint": "HighLevelAnalyzer.BusFrames"
+    }
+  }
+}

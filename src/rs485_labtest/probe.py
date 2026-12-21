@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from .bus import BusMaster
 from .bus_stress import Install, install_traffic
+from .logic2 import add_analyzers
 from .wire import (
     CHANNELS_FILE,
     Route,
@@ -69,6 +70,8 @@ class SaleaeProbe:
         self.logic2, self.port = logic2, port
         self.model = ""
         self._shown: Any = None         # la captura que es veu ara al Logic 2
+        self.bitrate = 0                # si no es 0, s'hi posen els analitzadors
+        self.stopbits = 1.0
 
     def __enter__(self) -> SaleaeProbe:
         try:
@@ -166,6 +169,8 @@ class SaleaeProbe:
                 cap.save_capture(os.path.abspath(os.path.join(folder, "captura.sal")))
                 with open(os.path.join(folder, CHANNELS_FILE), "w", encoding="utf-8") as f:
                     json.dump({str(i): n for i, n in self.channels.items()}, f)
+                if self.logic2 and self.bitrate:
+                    add_analyzers(cap, self.channels, self.bitrate, self.stopbits)
             except api.SaleaeError as exc:
                 raise ProbeError(f"la captura ha fallat: {exc}") from exc
             finally:

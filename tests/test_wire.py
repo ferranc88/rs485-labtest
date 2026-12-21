@@ -415,45 +415,6 @@ def test_capture_through_an_already_running_logic2(tmp_path):
     assert (tmp_path / "b" / "captura.sal").stat().st_size > 0
 
 
-# ------------------------------------------------------------------ dibuix
-def test_strip_draws_levels_edges_and_busy_parts():
-    from rs485_labtest.wire import strip
-
-    s = Signal(1, [2.5, 6.5, 8.1, 8.2, 8.3], 10.0)     # baixa, puja, i un tram atapeit
-    top, bottom = strip(s, 0.0, 10.0, cols=10)
-    assert top == "──┐   ┌─█ "
-    assert bottom == "  └───┘ █─"
-
-
-def test_waveforms_show_the_exchange_the_first_byte_and_the_release():
-    from rs485_labtest.wire import wave_rows
-
-    sc = Scene()
-    r, _ = analyze(sc.signals(hold=25e-6), sc.trace, 115200)
-    titles = [w["title"] for w in r["waves"]]
-    assert titles[0].startswith("intercanvi sencer amb el mòdul 1")
-    assert "0xA5" in titles[1] and titles[2] == "conv2.DE deixant anar el bus"
-    assert set(r["waves"][0]["signals"]) == set(sc.signals())
-    # 0xA5 = 1010 0101: start a 0, i despres 1 0 1 0 0 1 0 1 i stop
-    assert len(wave_rows(r["waves"][1], 50)["conv1.RO"][0]) == 50     # a mida
-    top, _ = wave_rows(r["waves"][1])["conv1.RO"]
-    bits = "".join("1" if top[round((i + 1.5) * len(top) / 12)] == "─" else "0"
-                   for i in range(10))
-    assert bits == "0101001011"
-
-
-def test_a_failed_exchange_is_shown_first():
-    sc = Scene()
-    r, _ = analyze(sc.signals(lost_rsp=(10,)), sc.trace, 115200)
-    assert "FALLADA" in r["waves"][0]["title"]
-
-
-def test_raw_signal_is_shown_when_nothing_is_recognised():
-    sc = Scene()
-    r, _ = analyze({"conv.DI": wave([(1e-3, b"\x00\x01\x02")], 9600)}, sc.trace, 115200)
-    assert "en brut" in r["waves"][0]["title"]
-
-
 def test_one_sample_spikes_on_the_enable_are_not_activations():
     sc = Scene()
     sig = sc.signals(hold=25e-6)

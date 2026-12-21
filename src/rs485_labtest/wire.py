@@ -465,8 +465,7 @@ def analyze(signals: dict[str, Signal], trace: list[dict[str, Any]], baud: int,
         route=dict(req=route.req, rsp={str(a): r for a, r in route.rsp.items()}),
         points=out_points, hops=hops, enables=enables,
         lost=dict(lost.most_common()),
-        generated=generation(by_name, route, trace, out_points),
-        waves=waveforms(signals, points, trace, baud)), route
+        generated=generation(by_name, route, trace, out_points)), route
 
 
 def generation(by_name: dict[str, Point], route: Route, trace: list[dict[str, Any]],
@@ -517,90 +516,7 @@ def generation(by_name: dict[str, Point], route: Route, trace: list[dict[str, An
     return out
 
 
-# ------------------------------------------------------------------ dibuix de la senyal
-WAVE_COLS = 96
-
-
-def strip(sig: Signal, t0: float, t1: float, cols: int = WAVE_COLS) -> tuple[str, str]:
-    """La senyal entre ``t0`` i ``t1`` en dues files de text, com un analitzador logic.
-
-    Una columna on canvia mes d'un cop es pinta plena: a aquesta escala els bits
-    no es distingeixen, pero es veu que hi ha dades.
-    """
-    top, bottom = [], []
-    k = bisect.bisect_right(sig.edges, t0)
-    step = (t1 - t0) / cols
-    for c in range(cols):
-        end = t0 + (c + 1) * step
-        first = k
-        while k < len(sig.edges) and sig.edges[k] <= end:
-            k += 1
-        was = sig.before(first)
-        if k == first:
-            up, down = ("─", " ") if was else (" ", "─")
-        elif k - first == 1:
-            up, down = ("┐", "└") if was else ("┌", "┘")
-        else:
-            up, down = "█", "█"
-        top.append(up)
-        bottom.append(down)
-    return "".join(top), "".join(bottom)
-
-
-def wave_rows(wave: dict[str, Any], cols: int = WAVE_COLS) -> dict[str, tuple[str, str]]:
-    """Les dues files de text de cada senyal d'un tros de ``waveforms``."""
-    return {n: strip(Signal(level, edges, wave["us"]), 0.0, wave["us"], cols)
-            for n, (level, edges) in wave["signals"].items()}
-
-
-def waveforms(signals: dict[str, Signal], points: list[Point],
-              trace: list[dict[str, Any]], baud: float) -> list[dict[str, Any]]:
-    """Trossos de senyal per ensenyar: un intercanvi, el primer byte i el DE."""
-    bit = 1.0 / baud
-
-    def draw(title: str, t0: float, t1: float) -> dict[str, Any]:
-        # es guarden els flancs i no el dibuix: aixi s'adapta a l'amplada de la pantalla
-        cut = {}
-        for n, s in signals.items():
-            a, b = bisect.bisect_right(s.edges, t0), bisect.bisect_right(s.edges, t1)
-            cut[n] = [s.before(a), [round((t - t0) * 1e6, 3) for t in s.edges[a:b]]]
-        return dict(title=title, us=(t1 - t0) * 1e6, signals=cut)
-
-    # si n'hi ha cap de fallada, val mes ensenyar aquella
-    order = sorted(trace[-200:], key=lambda p: p["status"] == "ok")
-    for poll in order:
-        seq = poll["seq"]
-        asks = sorted((p.req[seq] for p in points if seq in p.req), key=lambda f: f.t0)
-        if not asks:
-            continue
-        answers = [p.rsp[seq] for p in points if seq in p.rsp]
-        t0, t1 = asks[0].t0, max(f.t1 for f in [*asks, *answers])
-        margin = 0.04 * (t1 - t0)
-        state = "" if poll["status"] == "ok" else " (FALLADA)"
-        out = [draw(f"intercanvi sencer amb el mòdul {poll['addr']}{state}",
-                    t0 - margin, t1 + margin),
-               draw(f"primer byte de la pregunta, 0x{asks[0].raw[0]:02X}",
-                    t0 - bit, t0 + 11 * bit)]
-        for name, s in signals.items():
-            if not name.upper().endswith(".DE"):
-                continue
-            own = [p for p in points if p.name == name[:-3] + ".DI"]
-            frame = next((f for p in own for f in (p.req.get(seq), p.rsp.get(seq)) if f), None)
-            if frame is None:
-                continue
-            j = bisect.bisect_right(s.edges, frame.t1 - 2 * bit)
-            if j < len(s.edges) and s.edges[j] - frame.t1 < 50 * bit:
-                off = s.edges[j]
-                out.append(draw(f"{name} deixant anar el bus",
-                                frame.t1 - 6 * bit, max(off, frame.t1) + 6 * bit))
-                break
-        return out
-    # cap trama reconeguda: igualment s'ensenya el que hi ha
-    starts = [s.edges[0] for s in signals.values() if s.edges]
-    return [draw("senyal en brut (cap trama del test reconeguda)", min(starts) - 5 * bit,
-                 min(starts) + 60 * bit)] if starts else []
-
-
+# ------------------------------------------------------------------ veredicte
 def verdict(r: dict[str, Any], baud: int, gap_ms: float, tolerance_pct: float = 1.0,
             pause_matters: bool = False) -> tuple[bool, list[str]]:
     """Diu el test el que hi ha al cable? Retorna (coincideix, diferencies)."""

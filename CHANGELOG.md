@@ -8,6 +8,18 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-21
+
+### Added
+- **Analitzadors al Logic 2, en directe**: `genera` i `bus` amb `--ch` obren sols el
+  Logic 2 a la dreta, amb els canals amb nom i dos analitzadors per senyal: els bytes
+  a la velocitat del moment i les nostres trames (mòdul, número i CRC). El número és
+  el mateix que diu el test, per quadrar-ho a ull. `--headless` per no obrir-lo.
+
+### Removed
+- El panell i el dibuix del senyal al terminal (`saleae-panell`): el senyal es mira al
+  Logic 2. També `--logic2` a `genera` i `bus`, que ara és el comportament normal.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

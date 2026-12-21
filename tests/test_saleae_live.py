@@ -1,21 +1,18 @@
-"""Mode bus verificat amb el Saleae: captures en directe i panell."""
+"""Mode bus verificat amb el Saleae mentre corre."""
 
 import glob
-import io
-import json
 import threading
 import time
 from contextlib import contextmanager
 
 import pytest
-from rich.console import Console
 
 from fake_bus import FakeBus
 from rs485_labtest import cli
 from rs485_labtest.bus import ADDR, OP_POLL, BusMaster, filler
 from rs485_labtest.bus_stress import INSTALLS, BusStress, Options, exit_code, summary_lines
 from rs485_labtest.protocol import T_BUS_RSP, build_frame
-from rs485_labtest.saleae_live import LIVE_FILE, StepVerifier, find_live, panel
+from rs485_labtest.saleae_live import StepVerifier
 from test_wire import Scene, write_bin
 
 
@@ -112,8 +109,6 @@ def test_an_honest_run_is_confirmed_step_by_step(tmp_path):
     assert all(s["wire"]["ok"] for s in steps), [s["wire"]["notes"] for s in steps]
     line = next(ln for ln in summary_lines(doc, INSTALLS["generic"]) if "Saleae" in ln)
     assert f"{len(steps)} de {len(steps)} esglaons" in line
-    live = json.load(open(tmp_path / "live" / LIVE_FILE, encoding="utf-8"))
-    assert live["finished"] and live["history"]
     # les captures bones no es guarden
     assert not glob.glob(str(tmp_path / "live" / "*" / "digital_*.bin"))
 
@@ -161,56 +156,44 @@ def test_a_dead_analysis_process_is_replaced(tmp_path):
     try:
         v.pool.shutdown()
         v.pool._broken = "mort"                        # com si hagues caigut
-        v._submit(str(tmp_path / "x"), [], dict(stage="s", value=1, unit="", baud=115200),
-                  0.3, 0.3)
+        v._submit(str(tmp_path / "x"), [], dict(stage="s", baud=115200))
         assert v._step[0].result(timeout=60)["polls"] == 0
     finally:
         v.close()
 
 
-# ------------------------------------------------------------------ panell
-def show(data, now=None):
-    con = Console(width=120, record=True, file=io.StringIO())
-    con.print(panel(data, now))
-    return con.export_text()
+class FakeWindow:
+    """El Logic 2: apunta quan li fan gravar."""
+
+    def __init__(self, works=True):
+        self.log, self.works = [], works
+
+    def record(self):
+        self.log.append("grava")
+        return self.works
+
+    def stop(self):
+        self.log.append("atura")
 
 
-LIVE = dict(updated=100.0, step=dict(stage="velocitat", value=307200, unit="bps",
-                                     baud=307200, gap_ms=0),
-            chunk=12, coverage=0.97, ok=False, notes=["la central diu 307200 bps i al cable "
-                                                      "van a 230400 (-25.00%)"],
-            cable="230400 bps",
-            generated=dict(req=dict(baud=230400.0, seen=40, expected=40, point="conv1.RO"),
-                           pause_us=dict(p50=900.0, min=850.0, max=990.0, n=40),
-                           reply_us=dict(p50=310.0, min=300.0, max=330.0, n=40)),
-            points={"conv1.RO": dict(req=40, rsp=0, baud_req=230400.0, baud_rsp=None,
-                                     skew=1.5, activity=900)},
-            enables={"conv2.DE": dict(hold_us=dict(p50=12.0, min=11.0, max=13.0, n=40),
-                                      free_us=dict(p50=290.0, min=280.0, max=300.0, n=40),
-                                      overlaps=0)},
-            history=[dict(ok=True, baud=115200.0, claimed=115200),
-                     dict(ok=False, baud=230400.0, claimed=307200)])
-
-
-def test_panel_shows_speed_claimed_and_measured():
-    text = show(LIVE, now=101.0)
-    assert "diem 307200 bps" in text and "al cable 230400 bps (-25.00%)" in text
-    assert "NO COINCIDEIX" in text and "pausa real 0.90 ms" in text
-    assert "deixa anar en 12.0 µs" in text and "temps mirat 97%" in text
-
-
-def test_panel_says_when_data_is_stale_or_finished():
-    assert "sense dades fa 30 s" in show(LIVE, now=130.0)
-    assert "ACABAT" in show(dict(LIVE, finished=True), now=500.0)
-    assert "Esperant" in show(None)
-
-
-def test_panel_finds_the_newest_live_folder(tmp_path):
-    for name in ("vell", "nou"):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / LIVE_FILE).write_text("{}", encoding="utf-8")
-        time.sleep(0.05)
-    assert find_live(str(tmp_path)).endswith("nou")
+@pytest.mark.parametrize("works", [True, False])
+def test_with_logic2_each_step_is_measured_and_then_recorded_live(tmp_path, monkeypatch, works):
+    monkeypatch.setattr("rs485_labtest.saleae_live.MEASURE_S", 0.5)
+    m = BusMaster(PacedBus(1), [1], seed=1, timeout=0.03, revert_s=0.3)
+    probe, window = FakeSaleae(m), FakeWindow(works)
+    v = StepVerifier(probe, m, str(tmp_path), window=window)
+    rec = dict(stage="genera", value=115200, unit="bps", baud=115200)
+    try:
+        with v.around(rec):
+            m.run_traffic(lambda k: (4, 8), 0, 0, 1.8)
+        wire = v.check(rec)
+    finally:
+        v.close()
+    assert probe.bitrate == 115200 and wire["ok"]
+    if works:                                    # una captura de mesura, i en directe
+        assert probe.captures == 1 and window.log == ["grava", "atura"]
+    else:                                        # si la finestra falla, es mesura igual
+        assert probe.captures > 1
 
 
 # ------------------------------------------------------------------ CLI
@@ -218,6 +201,8 @@ def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
     bus = PacedBus(2)
 
     class Probe(FakeSaleae):
+        master = property(lambda self: made[-1].master, lambda self, v: None)
+
         def __init__(self, channels, *a):
             super().__init__(None)
 
@@ -230,7 +215,6 @@ def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
     made = []
 
     def fake_verifier(probe, master, *a, **k):
-        probe.master = master
         made.append(StepVerifier(probe, master, *a, **k))
         return made[-1]
 
@@ -243,58 +227,11 @@ def test_cli_bus_with_saleae(monkeypatch, tmp_path, capsys):
         cli.main(["bus", "--port", "M", "--slave-ports", "A", "B", "--install", "generic",
                   "--nominal", "0.3", "--duration", "0.2", "--soak", "0.3",
                   "--max-baud", "230400", "--label", "t", "--live", "plain", "--notify", "off",
-                  "--ch", "0=conv1.RO", "1=conv2.DI", "2=conv2.DE", "--no-panel",
+                  "--ch", "0=conv1.RO", "1=conv2.DI", "2=conv2.DE", "--headless",
                   "--outdir", str(tmp_path)])
     assert ei.value.code == 0
     out = capsys.readouterr().out
-    assert "verifica cada esglao" in out and "rs485-labtest saleae-panell" in out
+    assert "FALS · 0=conv1.RO" in out and "no s'obre: has demanat --headless" in out
     assert "al cable:" in out
     md = open(glob.glob(str(tmp_path / "rs485bus_t_*.md"))[0], encoding="utf-8").read()
     assert "El que diu el test i el que hi ha al cable" in md
-    assert json.load(open(glob.glob(str(tmp_path / "*_saleae" / LIVE_FILE))[0],
-                          encoding="utf-8"))["finished"]
-
-
-def test_half_screen_panel_fits_and_names_every_signal():
-    """Mitja pantalla del laboratori: 91 columnes i 44 files."""
-    from rs485_labtest.wire import analyze
-
-    sc = Scene(n=20)
-    sig = sc.signals(hold=22e-6)
-    r, _ = analyze({f"conv1.{p}": sig[f"conv2.{p}"] for p in ("DE", "DI", "RO")}, sc.trace,
-                   115200)
-    data = dict(LIVE, ok=True, notes=[], waves=r["waves"], generated=r["generated"],
-                points={n: dict(req=p["req"]["seen"], rsp=p["rsp"]["seen"], skew=0.1,
-                                baud_req=(p["req"]["bits"] or {}).get("baud"),
-                                baud_rsp=(p["rsp"]["bits"] or {}).get("baud"),
-                                activity=p["activity"]) for n, p in r["points"].items()},
-                enables=r["enables"])
-    con = Console(width=91, height=44, record=True, file=io.StringIO())
-    con.print(panel(data, 101.0, height=44, width=91))
-    lines = con.export_text().rstrip().splitlines()
-    text = "\n".join(lines)
-    assert len(lines) <= 44 and max(map(len, lines)) <= 91
-    assert "conv1.DI   entra al driver · 20 preguntes · 1152" in text
-    assert "conv1.RO   surt del receptor · 20 respostes" in text
-    assert "a dalt parla, a baix escolta · deixa anar en 22.0 µs" in text
-    assert "intercanvi sencer" in text and "0xA5" in text
-
-
-def test_inside_tmux_the_panel_goes_to_the_right_half(monkeypatch):
-    from rs485_labtest import saleae_live
-
-    calls = []
-
-    def run(cmd, **k):
-        calls.append(cmd[1:])
-        out = {"list-panes": "%1 \n%7 1\n", "split-window": "%9\n"}.get(cmd[1], "")
-        return type("R", (), {"stdout": out})()
-
-    monkeypatch.setenv("TMUX", "x")
-    monkeypatch.setenv("TMUX_PANE", "%1")
-    monkeypatch.setattr(saleae_live.subprocess, "run", run)
-    assert "dreta" in saleae_live.open_panel("carpeta")
-    assert ["kill-pane", "-t", "%7"] in calls              # el d'abans
-    split = next(c for c in calls if c[0] == "split-window")
-    assert "-h" in split and "50%" in split and "saleae-panell" in split[-1]
-    assert ["set-option", "-p", "-t", "%9", "@saleae", "1"] in calls

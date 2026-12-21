@@ -123,18 +123,8 @@ rs485-labtest bus --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
   no quadra: «la central diu 307200 bps i al cable van a 230400», «la pausa havia
   de ser d'almenys 1 ms i al cable n'hi ha de 0,4 ms», «12 respostes que el test
   dona per perdudes sí que arriben senceres al cable»…
-- **Panell en directe**, amb la velocitat real a cada moment. Si llances el test
-  dins de `tmux` (`tmux new -A -s feina`), el terminal es parteix: el test a
-  l'esquerra i el Saleae a la dreta. Si no, s'obre en una finestra, i si no hi ha
-  escriptori (per SSH), el pots obrir en un altre terminal:
-  ```bash
-  rs485-labtest saleae-panell
-  ```
-  ![Panell en directe del Saleae](img/saleae_panell.svg)
-  A dalt hi ha la **senyal** de cada punta: l'últim intercanvi sencer (si n'hi ha
-  cap de fallat, aquell), el primer byte bit a bit i el DE deixant anar el bus. És
-  una foto de l'última captura, es renova cada 2-3 s. Un tram ple (█) vol dir
-  «aquí hi ha dades», però massa juntes per distingir els bits a aquella escala.
+- **El senyal es mira al Logic 2**, que s'obre sol a la meitat dreta de la pantalla
+  (vegeu més avall). El terminal només ensenya el test i les xifres.
 - L'informe porta la taula **«el que diu el test i el que hi ha al cable»**.
   Només es desen les captures que no coincideixen.
 
@@ -147,61 +137,43 @@ es vol veure.
 ```bash
 rs485-labtest genera --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
     --bauds 57600 115200 230400 307200 --seconds 60 \
-    --ch 0=conv.DI 1=conv.DE 2=conv.RO --loop
+    --ch 1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO --loop
 ```
 
-El panell diu a quina velocitat és, quant li queda i quina és la real. En acabar
-(o amb Ctrl-C) surt una taula amb el que ha contestat cada mòdul i a quina
-velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un parell
-de segons sense senyal entre l'una i l'altra).
+En acabar (o amb Ctrl-C) surt una taula amb el que ha contestat cada mòdul i a
+quina velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un
+parell de segons sense senyal entre l'una i l'altra).
 
-### Senyal en directe de veritat: `genera --logic2`
+### El Logic 2 al costat, en directe i amb analitzadors
 
-El panell ensenya fotos cada 2-3 s. Per veure passar el senyal, el Logic 2:
+`genera --ch ...` i `bus --ch ...` obren sols el Logic 2 a la meitat dreta de la
+pantalla de l'equip que té el Saleae. A cada velocitat o esglaó:
+
+1. Fan una captura de 3 s, que és la que es mesura per a l'informe.
+2. Hi posen el nom dels canals i **dos analitzadors per senyal**: els bytes (*Async
+   Serial*, a la velocitat del moment) i les **nostres trames**.
+3. El Logic 2 grava **en directe** la resta de l'estona, descodificant.
+
+Sobre el senyal hi surt, per exemple, `→ mòdul 2 · #548 · 82 B · CRC bo` i després
+`← mòdul 2 · #548 · 76 B · CRC bo`. El `#` és el número de la interrogació, el mateix
+que diu el test (`va per la #548`). Una pregunta sense cap `←` amb el seu número és
+una que no ha tornat. En vermell, `✖ CRC DOLENT`, `✖ trama a mitges` o `✖ byte trencat`.
+
+Noms de punta curts (`C.DI`, `M1.RO`): a la columna del Logic 2 hi caben uns cinc
+caràcters. Pots fer zoom, moure't enrere i posar cursors mentre grava; no premis el
+botó de gravar ni tanquis la pestanya. Amb `--headless` no s'obre i només mesura.
+
+Instal·lació (un cop), amb l'AppImage de saleae.com/downloads a `~/Logic2`:
 
 ```bash
-rs485-labtest genera ... --logic2 \
-    --ch 1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO
+cd ~/Logic2 && chmod +x Logic-*.AppImage && ./Logic-*.AppImage --appimage-extract
+pip install -e ".[saleae]"     # dins del repo, amb el venv actiu
 ```
 
-L'obre sol a la meitat dreta de la pantalla de l'equip que té el Saleae, posa el nom
-als canals i grava seguit mentre dura cada velocitat. Noms curts: a la columna del
-Logic 2 hi caben uns cinc caràcters.
-
-Instal·lació (un cop), amb l'AppImage de saleae.com/downloads:
-
-```bash
-mkdir -p ~/Logic2 && cd ~/Logic2 && chmod +x Logic-*.AppImage && ./Logic-*.AppImage --appimage-extract
-pip install python-xlib        # dins del venv: per col·locar la finestra
-```
-
-### Veure-ho també al Logic 2 en els altres modes
-
-El Saleae només el pot tenir **un programa alhora**. Per això, o bé el Logic 2 està
-tancat i el fem servir nosaltres directament, o bé està obert i hi passem per dins:
-
-1. Obre el Logic 2 amb l'automatització activada (o activa-la al final de les
-   preferències del programa):
-   ```bash
-   ./Logic-2.x.x-linux-x64.AppImage --automation
-   ```
-2. Afegeix `--logic2` a la comanda de sempre (`bus --ch ...` o `sonda`).
-
-Cada captura de 2 s surt al Logic 2 com una pestanya, amb els canals ja amb nom;
-la nova substitueix l'anterior i, en acabar, l'última hi queda oberta per mirar-la
-amb calma. No toquis el botó de capturar mentre corre el test. El Logic 2 gasta
-CPU: si el PC va just, els temps del test se'n poden ressentir.
-
-Sense tenir-lo obert, les captures que **no coincideixen** també es poden mirar
-després: a la seva carpeta hi ha `captura.sal`, que obre el Logic 2.
-
-Com a mínim cal una punta que vegi les **preguntes** (el `RO` del convertidor de
-la central o el `DI` del d'un mòdul). Amb DI, DE/RE i RO d'un mateix convertidor
-ja es veu tot: preguntes, respostes i quant triga a deixar anar el bus.
-
-**Entre dues captures hi ha un forat** de poques desenes de ms. El panell diu
-quina part del temps s'ha mirat de veritat (`temps mirat`). Per vigilar és prou;
-per comptar errors, mana el test.
+Si el tens en un altre lloc, digues on és amb `RS485_LOGIC2`. Per engegar la gravació
+fa servir el port de depuració del Logic 2 (9223, només accessible des del mateix
+equip). Les captures que **no coincideixen** es desen amb `captura.sal`, que també
+obre el Logic 2.
 
 ## Què NO fa
 
