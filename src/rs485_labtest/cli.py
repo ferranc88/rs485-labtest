@@ -124,8 +124,9 @@ def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
     p.add_argument("--simulate", action="store_true",
                    help="fa servir un Saleae simulat (per provar la instal.lacio)")
     p.add_argument("--logic2", action="store_true",
-                   help="captura a traves del programa Logic 2 obert (amb --automation), "
-                        "per veure-hi el senyal en directe")
+                   help="captura a traves del programa Logic 2, per veure-hi el senyal en "
+                        "directe. El mode genera l'obre sol i grava seguit; als altres ha "
+                        "d'estar obert amb --automation")
     if verify:
         p.add_argument("--saleae-chunk", type=float, default=2.0, metavar="S",
                        help="segons de cada captura en directe (per defecte %(default)s)")
@@ -676,7 +677,7 @@ def _run_genera(args: argparse.Namespace) -> None:
     import copy
 
     from .generate import DEFAULT_BAUDS, generate, table
-    from .probe import ProbeError, SaleaeProbe, parse_channels
+    from .probe import LOGIC2_PORT, ProbeError, SaleaeProbe, parse_channels
     from .saleae_live import StepVerifier, open_panel
 
     inst = INSTALLS[args.install]
@@ -705,21 +706,31 @@ def _run_genera(args: argparse.Namespace) -> None:
     with ExitStack() as stack:
         verifier = None
         if args.ch:
+            chunk = args.saleae_chunk
             try:
                 channels = parse_channels(args.ch)
+                if args.logic2:
+                    from .logic2 import open_logic2
+                    problem = open_logic2(LOGIC2_PORT)
+                    if problem:
+                        raise ProbeError(problem)
+                    # una sola gravacio per velocitat: es veu passar el senyal seguit
+                    chunk = args.seconds + 30
                 probe = stack.enter_context(SaleaeProbe(
                     channels, args.sample_rate, args.threshold, args.simulate, args.logic2))
             except (ValueError, ProbeError) as exc:
                 sys.exit(f"[genera] Saleae: {exc}")
             verifier = stack.enter_context(closing(StepVerifier(
                 probe, None, base + "_saleae", args.parity, args.stopbits,
-                args.de_active_low, args.saleae_chunk, args.keep_captures)))
+                args.de_active_low, chunk, args.keep_captures)))
             shown = "" if args.no_panel else open_panel(base + "_saleae")
             print(f"  Saleae    {probe.model} · "
                   + ", ".join(f"{i}={n}" for i, n in channels.items()))
             print("  Panell    " + (shown if shown else
                                     "per veure'l, en un altre terminal:  "
                                     "rs485-labtest saleae-panell"))
+            if args.logic2:
+                print("  Logic 2   a la meitat dreta de la pantalla, gravant en directe")
         rows = generate(session, bauds, args.seconds, inst, verifier, args.loop)
 
     lines = table(rows, names)

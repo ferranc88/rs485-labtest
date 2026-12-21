@@ -129,3 +129,54 @@ def test_only_insist_keeps_talking_to_nobody(insist, cut):
     bus.dead = {1}
     m = BusMaster(bus, [1], timeout=0.03)
     assert m.run_traffic(lambda k: (4, 8), 0, 0, 2.2, insist=insist)["cut"] is cut
+
+
+# ------------------------------------------------------------------ Logic 2
+def test_logic2_records_each_speed_in_one_go(monkeypatch, tmp_path):
+    """--logic2: s'obre sol i fa UNA gravacio per velocitat, que es la que es veu passar."""
+    seen = {}
+
+    class Verifier(StepVerifier):
+        def __init__(self, probe, master, folder, *a, **k):
+            seen["chunk"] = a[3]
+            raise SystemExit("prou")
+
+    class Probe:
+        model = "X"
+
+        def __init__(self, *a):
+            seen["logic2"] = a[4]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    monkeypatch.setattr("rs485_labtest.logic2.open_logic2", lambda port: "")
+    monkeypatch.setattr("rs485_labtest.probe.SaleaeProbe", Probe)
+    monkeypatch.setattr("rs485_labtest.saleae_live.StepVerifier", Verifier)
+    argv = ["genera", "--port", "M", "--slave-ports", "A", "--seconds", "20", "--logic2",
+            "--ch", "1=C.DE", "2=C.DI", "3=C.RO", "--outdir", str(tmp_path)]
+    with pytest.raises(SystemExit):
+        cli.main(argv)
+    assert seen == dict(logic2=True, chunk=50.0)
+    monkeypatch.setattr("rs485_labtest.logic2.open_logic2", lambda port: "no el trobo")
+    with pytest.raises(SystemExit) as ei:
+        cli.main(argv)
+    assert "no el trobo" in str(ei.value.code)
+
+
+def test_logic2_is_found_and_reported_when_missing(monkeypatch, tmp_path):
+    from rs485_labtest import logic2
+
+    monkeypatch.setattr(logic2.Path, "home", lambda: tmp_path)
+    monkeypatch.delenv(logic2.ENV_PATH, raising=False)
+    monkeypatch.setattr(logic2.shutil, "which", lambda n: None)
+    assert logic2.find_logic2() is None
+    assert "no trobo el Logic 2" in logic2.open_logic2(10999)
+    exe = tmp_path / "Logic2" / "squashfs-root" / "AppRun"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("x")
+    exe.chmod(0o755)
+    assert logic2.find_logic2() == str(exe)

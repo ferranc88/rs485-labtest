@@ -8,6 +8,14 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+### Added
+- **`genera --logic2`** obre sol el Logic 2 a la meitat dreta de la pantalla, amb
+  els canals amb nom, i grava **seguit** tota l'estona de cada velocitat, de manera
+  que es veu passar el senyal en directe. En acabar cada velocitat s'analitza la
+  gravació sencera. El busca a `~/Logic2`, o on digui `RS485_LOGIC2`.
+
 ## [0.8.0] - 2026-12-21
 
 ### Added

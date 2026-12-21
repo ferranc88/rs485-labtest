@@ -442,8 +442,12 @@ def _ask_genera(console: Any, answers: dict[str, Any]) -> None:  # pragma: no co
     answers["seconds"] = FloatPrompt.ask("Segons a cada velocitat", default=30.0)
     answers["loop"] = Confirm.ask("En acabar, torno a començar?", default=False)
     if Confirm.ask("Veure el senyal en directe amb el Saleae?", default=True):
-        answers["ch"] = _ask_channels(console, "0=conv.DI 1=conv.DE 2=conv.RO")
-        answers["logic2"] = _ask_logic2(console)
+        _explain(console,
+                 "C = convertidor de la central, M1 = el del modul 1. Noms curts, que al "
+                 "Logic 2 hi capiguen.")
+        answers["ch"] = _ask_channels(console, "1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO")
+        answers["logic2"] = Confirm.ask(
+            "Obrir el Logic 2 al costat, amb el senyal en directe?", default=True)
     answers["label"] = Prompt.ask("Etiqueta", default="")
 
 

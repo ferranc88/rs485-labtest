@@ -155,7 +155,27 @@ El panell diu a quina velocitat és, quant li queda i quina és la real. En acab
 velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un parell
 de segons sense senyal entre l'una i l'altra).
 
-### Veure-ho també al Logic 2
+### Senyal en directe de veritat: `genera --logic2`
+
+El panell ensenya fotos cada 2-3 s. Per veure passar el senyal, el Logic 2:
+
+```bash
+rs485-labtest genera ... --logic2 \
+    --ch 1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO
+```
+
+L'obre sol a la meitat dreta de la pantalla de l'equip que té el Saleae, posa el nom
+als canals i grava seguit mentre dura cada velocitat. Noms curts: a la columna del
+Logic 2 hi caben uns cinc caràcters.
+
+Instal·lació (un cop), amb l'AppImage de saleae.com/downloads:
+
+```bash
+mkdir -p ~/Logic2 && cd ~/Logic2 && chmod +x Logic-*.AppImage && ./Logic-*.AppImage --appimage-extract
+pip install python-xlib        # dins del venv: per col·locar la finestra
+```
+
+### Veure-ho també al Logic 2 en els altres modes
 
 El Saleae només el pot tenir **un programa alhora**. Per això, o bé el Logic 2 està
 tancat i el fem servir nosaltres directament, o bé està obert i hi passem per dins:

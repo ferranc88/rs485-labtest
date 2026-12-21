@@ -32,6 +32,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from .bus import BusMaster
+from .logic2 import desktop_env
 from .wire import analyze, cable_text, load_capture, verdict, wave_rows
 
 LIVE_FILE = "live.json"
@@ -155,7 +156,7 @@ class StepVerifier:
     def around(self, rec: dict[str, Any]) -> Iterator[None]:
         step: dict[str, Any] = dict(
                     stage=rec["stage"], value=rec["value"], unit=rec["unit"],
-                    baud=rec["baud"], gap_ms=rec.get("gap_ms", 0.0),
+                    baud=rec["baud"], gap_ms=rec.get("gap_ms", 0.0), chunk_s=self.chunk_s,
                     **{k: rec[k] for k in ("sequence", "position", "ends") if k in rec})
         trace: list[dict[str, Any]] = []
         assert self.master is not None
@@ -339,7 +340,8 @@ def panel(data: dict[str, Any] | None, now: float | None = None, height: int = 2
     unit = step["unit"]
     value = f"{step['value']:.0f} bps" if unit == "bps" else f"{step['value']:g} {unit}"
     state = ("[bold]ACABAT[/]" if data.get("finished") else
-             f"[red]sense dades fa {age:.0f} s[/]" if age > 15 else f"fa {age:.1f} s")
+             f"[red]sense dades fa {age:.0f} s[/]"
+             if age > step.get("chunk_s", 2.0) + 13 else f"fa {age:.1f} s")
 
     body: list[Any] = [f"{step['stage']} {value} · captura {data['chunk']} · {state}"
                        + (f" · temps mirat {100 * data['coverage']:.0f}%"
@@ -454,20 +456,9 @@ def _split_tmux(folder: str) -> bool:
 
 def _open_window(folder: str) -> bool:
     """Una finestra nova a l'escriptori d'aquest PC, si n'hi ha."""
-    env = dict(os.environ)
-    if not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
-        try:                        # per SSH: l'escriptori de l'usuari, si te sessio oberta
-            out = subprocess.run(["systemctl", "--user", "show-environment"],
-                                 capture_output=True, text=True, timeout=5).stdout
-        except (OSError, subprocess.SubprocessError):
-            return False
-        for line in out.splitlines():
-            key, _, value = line.partition("=")
-            if key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
-                       "XDG_RUNTIME_DIR"):
-                env[key] = value
+    env = desktop_env()
     term = shutil.which("gnome-terminal")
-    if not term or not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
+    if not term or env is None:
         return False
     try:
         return subprocess.run([term, "--title=Saleae en directe", "--", *_panel_cmd(folder)],
