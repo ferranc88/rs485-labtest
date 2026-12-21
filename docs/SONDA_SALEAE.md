@@ -157,6 +157,28 @@ En acabar (o amb Ctrl-C) surt una taula amb el que ha contestat cada mòdul i a
 quina velocitat parla de debò. Els mòduls s'arrenquen de nou a cada velocitat (un
 parell de segons sense senyal entre l'una i l'altra).
 
+### El mediaconverter passa bé el senyal? (mode `injecta`)
+
+Prova només l'anada i **no necessita els mòduls**: la central envia missatges coneguts
+i es fan dues comprovacions separades.
+
+```bash
+rs485-labtest injecta --port /dev/ttyUSB0 --manual \
+    --ch 1=C.DE 2=C.DI 3=C.RO 4=M1.DI 5=M1.RO 7=M1.DE
+```
+
+1. **PC → driver del màster** (`C.RO`): hi arriba idèntic el que s'ha generat?
+2. **Driver del màster → driver del mòdul** (`M1.DI`): n'ha sortit el mateix que hi ha
+   entrat? Això és el mediaconverter sol.
+
+- El senyal del PC entra al convertidor del màster pel seu **RO** (el receptor), i surt
+  pel **DI** del convertidor del mòdul. El del màster s'ha de dir `C`.
+- Els patrons es diuen per separat: un convertidor pot passar dades aleatòries i fallar
+  amb tot zeros o tot uns.
+- Si al driver del màster ja no hi entra cap missatge bo, es compara el senyal canvi per
+  canvi; si tampoc no es pot, ho diu en lloc de culpar el convertidor.
+- Amb `--manual`: Enter, `a`, un número, `v` i `q`, com al mode `genera`.
+
 ### El Logic 2 al costat, en directe i amb analitzadors
 
 `genera --ch ...` i `bus --ch ...` obren sols el Logic 2 a la meitat dreta de la

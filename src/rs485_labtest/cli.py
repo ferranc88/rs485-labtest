@@ -294,6 +294,23 @@ def build_parser() -> argparse.ArgumentParser:
     pgn.add_argument("--outdir", default="results")
     _saleae_opts(pgn, verify=True)
 
+    pin = sub.add_parser("injecta",
+                         help="la central envia missatges coneguts i el Saleae comprova que "
+                              "surtin iguals a l'altra banda dels mediaconverters (sense "
+                              "moduls)")
+    pin.add_argument("--port", required=True, help="port que fa de central")
+    pin.add_argument("--bauds", type=int, nargs="+", default=None,
+                     help="velocitats (per defecte 57600 115200 230400 307200 460800)")
+    pin.add_argument("--seconds", type=float, default=3.0,
+                     help="segons de mesura a cada velocitat (per defecte %(default)s)")
+    pin.add_argument("--manual", action="store_true",
+                     help="segueix enviant a cada velocitat fins que premis Enter")
+    pin.add_argument("--parity", choices=["N", "E", "O"], default="N")
+    pin.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=1)
+    pin.add_argument("--label", default="")
+    pin.add_argument("--outdir", default="results")
+    _saleae_opts(pin, verify=True)
+
     psn = sub.add_parser("sonda",
                          help="captura els pins del driver amb un Saleae mentre corre el "
                               "bus i compara el que es genera amb el que hi arriba")
@@ -704,6 +721,36 @@ def _saleae_verifier(args: argparse.Namespace, folder: str) -> Iterator[Any]:
         sys.exit(f"[Saleae] {exc}")
 
 
+def _run_injecta(args: argparse.Namespace) -> None:
+    """La central envia i el Saleae mira si surt igual al driver de l'altra banda."""
+    from .generate import DEFAULT_BAUDS, Keys, _mark
+    from .inject import conclusion, run, table
+
+    base = os.path.join(args.outdir, f"injecta_{args.label or 'conv'}_{_stamp()}")
+    os.makedirs(args.outdir, exist_ok=True)
+    bauds = list(dict.fromkeys(args.bauds or DEFAULT_BAUDS))
+    print("\n=== INJECTA === el mateix a les dues bandes del mediaconverter? · "
+          + ", ".join(str(b) for b in bauds) + " bps")
+    print(f"  central   {args.port}")
+    with _saleae_verifier(args, base + "_saleae") as verifier:
+        results = run(lambda b: open_port(args.port, b, args.parity, args.stopbits), verifier,
+                      bauds, args.seconds, base + "_saleae", args.parity, args.stopbits,
+                      args.de_active_low, print, _mark, keys=Keys() if args.manual else None)
+    text = [*table(results), "", *conclusion(results)]
+    with open(base + ".md", "w", encoding="utf-8") as f:
+        f.write("\n".join(["# El mediaconverter passa bé el senyal?", "",
+                           f"- **Central:** {args.port}",
+                           "- **Puntes:** " + ", ".join(args.ch), "", *text, ""]))
+    with open(base + ".json", "w", encoding="utf-8") as f:
+        json.dump(results, f, indent=2)
+    print("\n=== RESULTAT ===")
+    print("\n".join(text))
+    print(f"\nInforme: {base}.md")
+    good = bool(results) and all(not r["error"] and r["conv_ok"] and r["pc_ok"] is not False
+                                 for r in results)
+    sys.exit(0 if good else 1)
+
+
 def _run_genera(args: argparse.Namespace) -> None:
     """Comunicacio sostinguda a cada velocitat, amb el panell del Saleae al davant."""
     import copy
@@ -920,6 +967,11 @@ def _dispatch(args: argparse.Namespace) -> None:
         _run_sonda(args)
     elif args.mode == "genera":
         _run_genera(args)
+    elif args.mode == "injecta":
+        if not args.ch:
+            sys.exit("[injecta] falta dir on van les puntes, p.ex.  --ch 4=M1.DI 7=M1.DE "
+                     "3=C.RO")
+        _run_injecta(args)
     elif args.mode == "slave" and getattr(args, "addr", None) is not None:
         if not 1 <= args.addr <= 254:               # 255 es la difusio
             sys.exit("[slave] --addr ha d'estar entre 1 i 254")

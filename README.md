@@ -108,6 +108,7 @@ Munta la mateixa comanda que faries a mà i, després d'un resum, la llança.
 | `cobre-fibra` | campanya: bateria en coure, canvi als mediaconverters, la mateixa en fibra i comparació automàtica |
 | `bus` | una central i N mòduls al mateix bus: imita una instal·lació d'intrusió (SPC, Galaxy...) i l'empeny fins que peta |
 | `genera` | parla amb els mòduls una estona a cada velocitat, sense aturar-se si falla, per veure el senyal en directe amb el Saleae |
+| `injecta` | la central envia missatges coneguts i el Saleae compara el driver del màster amb el del mòdul: el mediaconverter sol, sense mòduls |
 | `sonda` | captura els pins del driver (DI, DE, RO) amb un Saleae i els compara amb el que s'ha generat: [docs/SONDA_SALEAE.md](docs/SONDA_SALEAE.md) |
 
 Per validar mediaconverters (cobre → fibra → comparar), segueix

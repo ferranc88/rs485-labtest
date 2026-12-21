@@ -31,7 +31,8 @@ class BusFrames(HighLevelAnalyzer):
                                "({{data.dif}}) · {{data.bytes}} B · CRC {{data.crc}}"},
         "resposta": {"format": "← mòdul {{data.modul}} · #{{data.num}} · {{data.velocitat}} bps "
                                "({{data.dif}}) · {{data.bytes}} B · CRC {{data.crc}}"},
-        "tothom": {"format": "→ TOTHOM · #{{data.num}} · {{data.que}} · CRC {{data.crc}}"},
+        "tothom": {"format": "→ TOTHOM · #{{data.num}} · {{data.velocitat}} bps ({{data.dif}}) · "
+                             "{{data.bytes}} B · CRC {{data.crc}}"},
         "altra": {"format": "{{data.que}} · #{{data.num}} · CRC {{data.crc}}"},
         "dolenta": {"format": "✖ {{data.que}} ({{data.bytes}} B)"},
     }

@@ -73,6 +73,17 @@ class Keys:
         out, self._next = self._next or "", None
         return out
 
+    def move(self, bauds: list[int], k: int) -> int | None:
+        """Espera l'ordre i diu a quina velocitat es va; None, si s'ha acabat."""
+        order = self.take()
+        if order == "q":
+            return None
+        if order.isdigit():
+            if int(order) not in bauds:
+                bauds.insert(k + 1, int(order))
+            return bauds.index(int(order))
+        return (k + (-1 if order == "a" else 1)) % len(bauds)
+
 
 def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds: list[int],
              dwell_s: float, inst: Install, verifier: Any = None, loop: bool = False,
@@ -101,15 +112,10 @@ def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds:
             if row.get("interrupted"):
                 return rows
             if keys:
-                order = keys.take()
-                if order == "q":
+                step = keys.move(bauds, k)
+                if step is None:
                     return rows
-                if order.isdigit():
-                    if int(order) not in bauds:
-                        bauds.insert(k + 1, int(order))
-                    k = bauds.index(int(order))
-                else:
-                    k = (k + (-1 if order == "a" else 1)) % len(bauds)
+                k = step
                 continue
             k += 1
             if k == len(bauds):

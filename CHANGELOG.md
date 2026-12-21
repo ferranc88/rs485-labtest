@@ -8,6 +8,15 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-21
+
+### Added
+- **Mode `injecta`**: comprova el mediaconverter sol, sense mòduls. La central envia
+  missatges coneguts (aleatoris, tot zeros, tot uns, alterns, curts i llargs) i el
+  Saleae respon dues preguntes per separat: el que genera el PC arriba bé al driver del
+  màster? i, al driver del mòdul, hi surt el mateix? Amb `--manual`, les velocitats es
+  passen amb Enter i el Logic 2 queda en directe.
+
 ## [0.13.1] - 2026-12-21
 
 ### Fixed

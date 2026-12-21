@@ -148,12 +148,8 @@ class StepVerifier:
                         t1 = time.perf_counter()
                     snapshot = list(trace)             # la central hi va afegint
                     self._submit(sub, self._inside(snapshot, t0, t1), step)
-                    if self.window is not None and not stop.is_set():
-                        self.window.view_ms = view_for(int(rec["baud"]))
-                        self.window.only_frames([n for n in getattr(
-                            self.probe, "channels", {}).values() if not n.endswith(".DE")])
                     # si l'estona ja s'ha acabat, no val la pena engegar res
-                    if self.window is not None and not stop.is_set() and self.window.record():
+                    if self._start_live(int(rec["baud"]), stop):
                         master.trace = None            # ja esta mesurat: que no creixi
                         self._live(stop)
                         return
@@ -175,6 +171,22 @@ class StepVerifier:
             self.say("   no hi ha el Logic 2 obert")
         else:
             self._freeze.set()
+
+    def _start_live(self, baud: int, stop: threading.Event) -> bool:
+        if self.window is None or stop.is_set():
+            return False
+        self.window.view_ms = view_for(baud)
+        self.window.only_frames([n for n in getattr(self.probe, "channels", {}).values()
+                                 if not n.endswith(".DE")])
+        return not stop.is_set() and bool(self.window.record())
+
+    def show_live(self, baud: int, stop: threading.Event) -> None:
+        """Posa el Logic 2 en directe fins a ``stop``, sense fer cap mesura."""
+        try:
+            if self._start_live(baud, stop):
+                self._live(stop)
+        except Exception as exc:                       # que no mati el test
+            self.say(f"   el Logic 2 no segueix en directe: {exc}")
 
     def _live(self, stop: threading.Event) -> None:
         """El Logic 2 grava fins que s'acaba l'estona, sense omplir la memoria."""
