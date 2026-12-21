@@ -451,3 +451,22 @@ def test_a_pause_much_longer_than_requested_is_reported():
     ok, notes = verdict(r, 115200, 0.0, pause_matters=True)
     assert not ok and "la real és de 11.4 ms" in notes[0]
     assert verdict(r, 115200, 0.0)[0]            # a les altres proves la pausa no es la dada
+
+
+def test_messages_sent_while_the_capture_starts_or_stops_are_not_lost():
+    """Cas real: el Logic 2 encara engegava i en faltaven 5 del principi."""
+    sc = Scene()
+    for k, p in enumerate(sc.trace):
+        p["t"] = 100 + k * 0.016
+    r, _ = analyze(sc.signals(lost_req=(0, 1, 2, 3, 4, 39)), sc.trace, 115200)
+    assert (r["generated"]["req"]["seen"], r["generated"]["req"]["expected"]) == (34, 34)
+    # un forat enmig si que es una perdua, i un tros llarg al principi tambe
+    sc = Scene()
+    for k, p in enumerate(sc.trace):
+        p["t"] = 100 + k * 0.016
+    r, _ = analyze(sc.signals(lost_req=(20,)), sc.trace, 115200)
+    assert (r["generated"]["req"]["seen"], r["generated"]["req"]["expected"]) == (39, 40)
+    for k, p in enumerate(sc.trace):
+        p["t"] = 100 + k * 0.2
+    r, _ = analyze(sc.signals(lost_req=range(10)), sc.trace, 115200)
+    assert r["generated"]["req"]["expected"] == 40

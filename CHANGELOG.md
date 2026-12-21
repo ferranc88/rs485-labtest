@@ -8,6 +8,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-21
+
+### Fixed
+- Falsa alarma: els missatges enviats mentre la captura s'engega o s'atura ja no
+  compten com a perduts («1 de 114 missatges no hi arriben idèntics»).
+
 ## [0.12.0] - 2026-12-21
 
 ### Added

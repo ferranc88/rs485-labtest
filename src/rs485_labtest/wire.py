@@ -32,6 +32,7 @@ from .bus import ADDR, OP_POLL, filler
 from .protocol import HDR, HDR_LEN, MAX_PAYLOAD, SOF, T_BUS_REQ, T_BUS_RSP, build_frame, crc16
 
 MAX_MEASURED = 1500                # trames per punt i sentit on es mesuren els bits
+EDGE_S = 0.5                       # el que triga com a molt a engegar o aturar una captura
 GLITCH_S = 0.2e-6                  # al DE, res de mes curt es un canvi de veritat
 SLOW_PAUSE_MS = 7.0                # per sobre del que es demana, la pausa ja no es la que diem
 CARRIES = 0.1                      # un punt "porta" un sentit si en veu almenys el 10%
@@ -411,6 +412,26 @@ def _enable(name: str, de: Signal, di: Point | None, ro: Point | None,
     return out
 
 
+def _while_looking(trace: list[dict[str, Any]], seen: dict[int, WireFrame]
+                   ) -> list[dict[str, Any]]:
+    """Les interrogacions que han passat mentre el Saleae mirava de debo.
+
+    Quan diu que ja captura encara triga unes centesimes a fer-ho, i el mateix en
+    aturar-se. El que falta als dos extrems no ha desaparegut del cable: no es
+    mirava. Si falta mes d'``EDGE_S``, si que compta.
+    """
+    hit = [i for i, p in enumerate(trace) if p["seq"] in seen]
+    if not hit:
+        return trace
+
+    def when(i: int) -> float:
+        return float(trace[i].get("t", 0.0))
+
+    lo = hit[0] if when(hit[0]) - when(0) <= EDGE_S else 0
+    hi = hit[-1] if when(len(trace) - 1) - when(hit[-1]) <= EDGE_S else len(trace) - 1
+    return trace[lo:hi + 1]
+
+
 def analyze(signals: dict[str, Signal], trace: list[dict[str, Any]], baud: int,
             parity: str = "N", stopbits: float = 1, de_active_low: bool = False,
             route: Route | None = None) -> tuple[dict[str, Any], Route]:
@@ -429,6 +450,8 @@ def analyze(signals: dict[str, Signal], trace: list[dict[str, Any]], baud: int,
     if route is None:
         route = learn_route(points, trace)
 
+    trace = _while_looking(trace, by_name[route.req[0]].req if route.req
+                           and route.req[0] in by_name else {})
     n_by_addr = Counter(p["addr"] for p in trace)
     answered = {p["seq"] for p in trace if p["status"] == "ok"}
     out_points: dict[str, Any] = {}
