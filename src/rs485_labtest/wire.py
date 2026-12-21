@@ -33,6 +33,7 @@ from .protocol import HDR, HDR_LEN, MAX_PAYLOAD, SOF, T_BUS_REQ, T_BUS_RSP, buil
 
 MAX_MEASURED = 1500                # trames per punt i sentit on es mesuren els bits
 GLITCH_S = 0.2e-6                  # al DE, res de mes curt es un canvi de veritat
+SLOW_PAUSE_MS = 7.0                # per sobre del que es demana, la pausa ja no es la que diem
 CARRIES = 0.1                      # un punt "porta" un sentit si en veu almenys el 10%
 
 
@@ -590,8 +591,8 @@ def waveforms(signals: dict[str, Signal], points: list[Point],
                  min(starts) + 60 * bit)] if starts else []
 
 
-def verdict(r: dict[str, Any], baud: int, gap_ms: float,
-            tolerance_pct: float = 1.0) -> tuple[bool, list[str]]:
+def verdict(r: dict[str, Any], baud: int, gap_ms: float, tolerance_pct: float = 1.0,
+            pause_matters: bool = False) -> tuple[bool, list[str]]:
     """Diu el test el que hi ha al cable? Retorna (coincideix, diferencies)."""
     g = r["generated"]
     notes: list[str] = []
@@ -616,6 +617,10 @@ def verdict(r: dict[str, Any], baud: int, gap_ms: float,
     if pause and pause["min"] < 0.9 * gap_ms * 1000 - 50:
         notes.append(f"la pausa havia de ser d'almenys {gap_ms:g} ms i al cable n'hi ha de "
                      f"{pause['min'] / 1000:.2f} ms")
+    if pause_matters and pause and pause["p50"] / 1000 > gap_ms + SLOW_PAUSE_MS:
+        notes.append(f"es demana una pausa de {gap_ms:g} ms i la real és de "
+                     f"{pause['p50'] / 1000:.1f} ms: el PC o l'adaptador no pregunten més "
+                     f"seguit (en un FTDI, latency_timer)")
     if g["hidden_answers"]:
         notes.append(f"{g['hidden_answers']} respostes que el test dona per perdudes sí que "
                      f"arriben senceres al cable: es perden a l'adaptador o al PC")

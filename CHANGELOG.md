@@ -8,6 +8,14 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-21
+
+### Fixed
+- A la pujada de pausa, el Saleae marca com a no coincident una pausa real molt
+  més llarga que la demanada (amb un FTDI i `latency_timer` 16, «0 ms» són uns
+  11 ms al cable).
+- L'informe deia malament la carpeta de les captures.
+
 ## [0.7.2] - 2026-12-21
 
 Primeres correccions amb un Saleae real (Logic 8 al convertidor de la central).

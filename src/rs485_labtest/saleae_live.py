@@ -74,7 +74,8 @@ def analyze_chunk(sub: str, trace: list[dict[str, Any]], step: dict[str, Any],
                               _W["parity"], _W["stopbits"], _W["de_low"], _W["route"])
         if _W["route"] is None and learnt.req:
             _W["route"] = learnt    # el cami, de la primera captura on es veu
-        ok, notes = verdict(res, baud, step.get("gap_ms", 0.0))
+        ok, notes = verdict(res, baud, step.get("gap_ms", 0.0),
+                            pause_matters=step["stage"] == "pausa")
         with open(os.path.join(sub, "analisi.json"), "w", encoding="utf-8") as f:
             json.dump(res, f, indent=2)
         out.update(ok=ok, notes=notes, cable=cable_text(res), generated=res["generated"],

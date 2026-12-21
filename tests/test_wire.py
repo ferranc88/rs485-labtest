@@ -475,3 +475,15 @@ def test_a_fixed_release_timer_is_recognised():
     r, _ = analyze(sig, sc.trace, 115200)
     assert r["enables"]["conv2.DE"]["timer_us"]["p50"] == pytest.approx(100, abs=0.2)
     assert "temporitzador fix: cau sempre 100 µs" in "\n".join(report_lines(r))
+
+
+def test_a_pause_much_longer_than_requested_is_reported():
+    from rs485_labtest.wire import verdict
+
+    sc = Scene()
+    r, _ = analyze(sc.signals(), sc.trace, 115200)
+    assert verdict(r, 115200, 0.0, pause_matters=True) == (True, [])      # real: 2 ms
+    r["generated"]["pause_us"] = dict(min=10300.0, p50=11420.0, max=16000.0, n=40)
+    ok, notes = verdict(r, 115200, 0.0, pause_matters=True)
+    assert not ok and "la real és de 11.4 ms" in notes[0]
+    assert verdict(r, 115200, 0.0)[0]            # a les altres proves la pausa no es la dada
