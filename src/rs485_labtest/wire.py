@@ -1,6 +1,6 @@
 """Que passa de veritat al cable: analisi dels flancs capturats amb el Saleae.
 
-Parteix dels instants en que cada pin canvia (``digital.csv``) i de la traca de
+Parteix dels instants en que cada pin canvia (exportacio de Saleae) i de la traca de
 la central (que s'ha enviat i que n'ha tornat). Les trames es casen pel numero
 de sequencia, aixi que els rellotges del PC i del Saleae no cal que coincideixin.
 
@@ -18,7 +18,12 @@ from __future__ import annotations
 
 import bisect
 import csv
+import json
+import os
 import statistics
+import struct
+import sys
+from array import array
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
@@ -90,6 +95,35 @@ def load_csv(path: str) -> dict[str, Signal]:
     if not initial:
         raise ValueError(f"{path}: captura buida")
     return {n: Signal(initial[i], edges[i], t) for i, n in enumerate(names)}
+
+
+BIN_HEADER = struct.Struct("<8siiIddQ")     # format binari de Logic 2 (digital)
+CHANNELS_FILE = "canals.json"
+
+
+def load_bin(path: str) -> Signal:
+    """Un ``digital_N.bin`` de Saleae: nivell inicial i instants dels canvis."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    ident, _ver, kind, initial, _t0, t1, n = BIN_HEADER.unpack_from(raw, 0)
+    if ident != b"<SALEAE>" or kind != 0:
+        raise ValueError(f"{path}: no es una exportacio digital de Saleae")
+    edges = array("d")
+    edges.frombytes(raw[BIN_HEADER.size:BIN_HEADER.size + 8 * n])
+    if sys.byteorder != "little":
+        edges.byteswap()
+    return Signal(int(initial), edges.tolist(), t1)
+
+
+def load_capture(folder: str) -> dict[str, Signal]:
+    """Una captura desada: en binari (amb ``canals.json``) o en ``digital.csv``."""
+    names = os.path.join(folder, CHANNELS_FILE)
+    if os.path.exists(names):
+        with open(names, encoding="utf-8") as f:
+            channels = json.load(f)
+        return {name: load_bin(os.path.join(folder, f"digital_{ch}.bin"))
+                for ch, name in channels.items()}
+    return load_csv(os.path.join(folder, "digital.csv"))
 
 
 def estimate_baud(sig: Signal) -> float | None:
@@ -410,7 +444,114 @@ def analyze(signals: dict[str, Signal], trace: list[dict[str, Any]], baud: int,
         baud=baud, polls=len(trace), answered=len(answered),
         route=dict(req=route.req, rsp={str(a): r for a, r in route.rsp.items()}),
         points=out_points, hops=hops, enables=enables,
-        lost=dict(lost.most_common())), route
+        lost=dict(lost.most_common()),
+        generated=generation(by_name, route, trace, out_points)), route
+
+
+def generation(by_name: dict[str, Point], route: Route, trace: list[dict[str, Any]],
+               points: dict[str, Any]) -> dict[str, Any]:
+    """El que s'ha generat de veritat, mirat al punt mes proper a qui ho genera.
+
+    Les preguntes les genera la central: el primer punt on es veuen. Les
+    respostes, cada modul: el primer punt del seu cami de tornada.
+    """
+    out: dict[str, Any] = dict(req=None, rsp={}, pause_us=None, reply_us=None,
+                               hidden_answers=0, ok_not_seen=0)
+    if route.req:
+        name = route.req[0]
+        bits = points[name]["req"]["bits"]
+        out["req"] = dict(point=name, seen=points[name]["req"]["seen"], expected=len(trace),
+                          baud=bits["baud"] if bits else None)
+    for addr, path in route.rsp.items():
+        if path:
+            pt = by_name[path[0]]
+            bits = measure_bits(pt.sig, [pt.rsp[p["seq"]] for p in trace
+                                         if p["addr"] == addr and p["seq"] in pt.rsp],
+                                pt.decoded_at)
+            out["rsp"][str(addr)] = dict(
+                point=path[0], seen=sum(p["seq"] in pt.rsp for p in trace
+                                        if p["addr"] == addr),
+                expected=sum(p["addr"] == addr for p in trace),
+                baud=bits["baud"] if bits else None)
+    pause, reply = [], []
+    first_req = by_name[route.req[0]].req if route.req else {}
+    last_req = by_name[route.req[-1]].req if route.req else {}
+    for prev, cur in zip(trace, trace[1:]):
+        back = route.rsp.get(prev["addr"]) or []
+        if back and prev["seq"] in by_name[back[-1]].rsp and cur["seq"] in first_req:
+            # silenci que la central deixa entre una resposta i la pregunta seguent
+            pause.append((first_req[cur["seq"]].t0 - by_name[back[-1]].rsp[prev["seq"]].t1) * 1e6)
+    for p in trace:
+        out_path = route.rsp.get(p["addr"]) or []
+        if out_path and p["seq"] in last_req and p["seq"] in by_name[out_path[0]].rsp:
+            reply.append((by_name[out_path[0]].rsp[p["seq"]].t0 - last_req[p["seq"]].t1) * 1e6)
+        if p["status"] == "ok" and route.req and p["seq"] not in first_req:
+            out["ok_not_seen"] += 1
+        # la central la dona per perduda, pero al cable hi ha arribat sencera
+        if (p["status"] != "ok" and out_path
+                and p["seq"] in by_name[out_path[-1]].rsp):
+            out["hidden_answers"] += 1
+    out["pause_us"] = _spread(pause) if pause else None
+    out["reply_us"] = _spread(reply) if reply else None
+    return out
+
+
+def verdict(r: dict[str, Any], baud: int, gap_ms: float,
+            tolerance_pct: float = 1.0) -> tuple[bool, list[str]]:
+    """Diu el test el que hi ha al cable? Retorna (coincideix, diferencies)."""
+    g = r["generated"]
+    notes: list[str] = []
+    req = g["req"]
+    if req is None:
+        return False, ["cap punta veu les preguntes: no es pot verificar res"]
+    if req["baud"] is None:
+        notes.append(f"a {req['point']} no s'hi veu cap pregunta del test")
+    else:
+        dev = 100 * (req["baud"] / baud - 1)
+        if abs(dev) > tolerance_pct:
+            notes.append(f"la central diu {baud} bps i al cable van a {req['baud']:.0f} "
+                         f"({dev:+.2f}%)")
+    if g["ok_not_seen"]:
+        notes.append(f"{g['ok_not_seen']} interrogacions que el test dona per bones no "
+                     f"surten a {req['point']}: punta mal posada o un altre camí")
+    for addr, rsp in g["rsp"].items():
+        if rsp["baud"] is not None and abs(rsp["baud"] / baud - 1) * 100 > tolerance_pct:
+            notes.append(f"el mòdul {addr} contesta a {rsp['baud']:.0f} bps "
+                         f"({100 * (rsp['baud'] / baud - 1):+.2f}%)")
+    pause = g["pause_us"]
+    if pause and pause["min"] < 0.9 * gap_ms * 1000 - 50:
+        notes.append(f"la pausa havia de ser d'almenys {gap_ms:g} ms i al cable n'hi ha de "
+                     f"{pause['min'] / 1000:.2f} ms")
+    if g["hidden_answers"]:
+        notes.append(f"{g['hidden_answers']} respostes que el test dona per perdudes sí que "
+                     f"arriben senceres al cable: es perden a l'adaptador o al PC")
+    for name, e in r["enables"].items():
+        if e["overlaps"] or e["cut"] or e["uncovered"]:
+            notes.append(f"{name}: " + ", ".join(
+                f"{e[k]} {t}" for k, t in (("overlaps", "cops ocupa el bus quan l'altre ja "
+                                                        "parla"),
+                                           ("cut", "trames tallades"),
+                                           ("uncovered", "trames amb el driver apagat"))
+                if e[k]))
+    return not notes, notes
+
+
+def cable_text(r: dict[str, Any]) -> str:
+    """Una linia: el que s'ha mesurat al cable en aquest esglao."""
+    g = r["generated"]
+    parts = []
+    if g["req"] and g["req"]["baud"]:
+        parts.append(f"{g['req']['baud']:.0f} bps")
+    if g["req"]:
+        parts.append(f"{g['req']['seen']}/{g['req']['expected']} preguntes a {g['req']['point']}")
+    if g["pause_us"]:
+        parts.append(f"pausa {g['pause_us']['p50'] / 1000:.2f} ms")
+    if g["reply_us"]:
+        parts.append(f"el mòdul contesta en {g['reply_us']['p50']:.0f} µs")
+    for name, e in r["enables"].items():
+        if e["hold_us"]:
+            parts.append(f"{name} deixa anar en {e['hold_us']['p50']:.1f} µs")
+    return " · ".join(parts) or "res"
 
 
 # ------------------------------------------------------------------ text

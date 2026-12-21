@@ -260,13 +260,15 @@ class BusMaster:
         timeout = min_exchange_timeout(self.ser.baudrate, max(req, resp),
                                        self.timeout) + turn_us / 1e6
         seq = (self.seq + 1) & 0xFFFFFFFF
+        started = time.perf_counter()        # monotonic nomes avanca cada 15 ms a Windows
         status, rtt, answer = self._exchange(
             addr, OP_POLL, POLL.pack(resp, turn_us) + self.rng.randbytes(req), timeout)
         if status == "ok" and answer != filler(addr, seq, resp):
             status = "mismatch"
         if self.trace is not None:
             self.trace.append(dict(seq=seq, addr=addr, req=self._last_frame.hex(),
-                                   resp=resp, status=status, rtt_ms=rtt))
+                                   resp=resp, status=status, rtt_ms=rtt,
+                                   t=started, dur=time.perf_counter() - started))
         return status, rtt
 
     def stats(self, addr: int, tries: int = 3) -> dict[str, int] | None:

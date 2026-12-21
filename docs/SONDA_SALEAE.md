@@ -105,6 +105,42 @@ rs485-labtest sonda --replay results/sonda_conv_A_...
 | `deixa anar el bus` més llarg que el que triga el mòdul a contestar | xocarà amb la resposta |
 | `trames tallades` | el driver es deshabilita abans de l'últim bit |
 
+## Verificar el test mentre corre (mode `bus --ch`)
+
+La `sonda` fa una captura curta per velocitat. Si el que vols és que **el test
+de sempre** (instal·lació, pujades, sostingut, sense final) es comprovi tot sol
+al cable, posa-hi les puntes amb `--ch`:
+
+```bash
+rs485-labtest bus --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0 \
+    --install generic --ch 0=conv.DI 1=conv.DE 2=conv.RO --label verificat
+```
+
+(o al `wizard`, mode `bus`: «Verificar cada esglaó amb el Saleae?»)
+
+- El Saleae captura a trossos de 2 s mentre corre cada esglaó.
+- Cada esglaó surt a la consola amb una línia `✔ al cable: …` o `✖`, amb el que
+  no quadra: «la central diu 307200 bps i al cable van a 230400», «la pausa havia
+  de ser d'almenys 1 ms i al cable n'hi ha de 0,4 ms», «12 respostes que el test
+  dona per perdudes sí que arriben senceres al cable»…
+- **Panell en directe** en una finestra a part, amb la velocitat real a cada
+  moment. S'obre sol si el PC té l'escriptori obert; si no (per SSH), en un altre
+  terminal:
+  ```bash
+  rs485-labtest saleae-panell
+  ```
+  ![Panell en directe del Saleae](img/saleae_panell.svg)
+- L'informe porta la taula **«el que diu el test i el que hi ha al cable»**.
+  Només es desen les captures que no coincideixen.
+
+Com a mínim cal una punta que vegi les **preguntes** (el `RO` del convertidor de
+la central o el `DI` del d'un mòdul). Amb DI, DE/RE i RO d'un mateix convertidor
+ja es veu tot: preguntes, respostes i quant triga a deixar anar el bus.
+
+**Entre dues captures hi ha un forat** de poques desenes de ms. El panell diu
+quina part del temps s'ha mirat de veritat (`temps mirat`). Per vigilar és prou;
+per comptar errors, mana el test.
+
 ## Què NO fa
 
 - No mesura nivells ni flancs d'A i B: això demana l'oscil·loscopi o els canals

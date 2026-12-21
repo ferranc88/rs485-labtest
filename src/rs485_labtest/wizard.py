@@ -180,6 +180,14 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.soak = float(answers.get("soak", o.soak_s))
         ns.break_fer = float(answers.get("break_fer", o.break_fer))
         ns.loop = bool(answers.get("loop", False))
+        ns.ch = list(answers.get("ch") or []) or None
+        ns.sample_rate = int(answers.get("sample_rate", 25_000_000))
+        ns.threshold = float(answers.get("threshold", 3.3))
+        ns.de_active_low = bool(answers.get("de_active_low", False))
+        ns.simulate = False
+        ns.saleae_chunk = float(answers.get("saleae_chunk", 2.0))
+        ns.no_panel = False
+        ns.keep_captures = bool(answers.get("keep_captures", False))
         ns.laps = int(answers.get("laps", 1))
         ns.report_min = float(answers.get("report_min", 60.0))
     elif mode == "sonda":
@@ -323,6 +331,12 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
              "l'aturis amb Ctrl-C. Avisa per Telegram si una volta falla i envia un "
              "informe cada cert temps.")
     answers["loop"] = Confirm.ask("Sense final (donant voltes)?", default=False)
+    _explain(console,
+             "Amb un Saleae als pins del driver (DI, DE/RE, RO), cada esglao es captura "
+             "i es comprova que el que diu el test (velocitat, pausa, trames) es el que "
+             "hi ha al cable. Massa comuna i sense injectar mode comu.")
+    if Confirm.ask("Verificar cada esglaó amb el Saleae?", default=False):
+        answers["ch"] = _ask_channels(console, "0=conv.DI 1=conv.DE 2=conv.RO")
     if answers["loop"]:
         answers["report_min"] = FloatPrompt.ask("Informe cada quants minuts",
                                                 default=60.0)
@@ -333,25 +347,34 @@ def _ask_bus(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     answers["notes"] = Prompt.ask("Notes de l'operador", default="")
 
 
+def _ask_channels(console: Any, default: str) -> list[str]:  # pragma: no cover
+    from rich.prompt import Prompt
+
+    from .probe import parse_channels
+
+    _explain(console,
+             "On va cada punta: canal=convertidor.PIN, amb PIN = DI (entrada del driver), "
+             "DE (DE i RE units) o RO (sortida del receptor).")
+    while True:
+        raw = Prompt.ask("Puntes del Saleae", default=default)
+        try:
+            parse_channels(raw.split())
+            return raw.split()
+        except ValueError as exc:
+            console.print(f"[red]{exc}[/]")
+
+
 def _ask_sonda(console: Any, answers: dict[str, Any]) -> None:  # pragma: no cover
     """Preguntes propies del mode sonda (Saleae)."""
     from rich.prompt import FloatPrompt, IntPrompt, Prompt
 
-    from .probe import parse_channels
 
     _explain(console,
              "On va cada punta del Saleae: canal=convertidor.PIN, amb PIN = DI "
              "(entrada del driver), RO (sortida del receptor) o DE (habilitacio).",
              "Massa comuna i sense injectar mode comu: el Saleae no esta aillat.")
-    while True:
-        raw = Prompt.ask("Puntes", default="0=conv1.RO 1=conv2.DI 2=conv2.DE "
+    answers["ch"] = _ask_channels(console, "0=conv1.RO 1=conv2.DI 2=conv2.DE "
                                            "3=conv2.RO 4=conv1.DI")
-        try:
-            parse_channels(raw.split())
-            break
-        except ValueError as exc:
-            console.print(f"[red]{exc}[/]")
-    answers["ch"] = raw.split()
     answers["port"] = _ask_port(console, "Port que fa de CENTRAL")
     n = IntPrompt.ask("Quants mòduls (slaves) hi ha?", default=2)
     answers["slave_ports"] = [_ask_port(console, f"Port del mòdul {i}")
@@ -658,7 +681,9 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
                  f"→ pujant fins a {ns.max_baud}",
                  f"[bold]sostingut[/] {ns.soak / 60:g} min",
                  "[bold]voltes[/] " + (f"sense final · informe cada {ns.report_min:g} min"
-                                        if ns.loop else str(ns.laps))]
+                                        if ns.loop else str(ns.laps)),
+                 "[bold]Saleae[/] " + ("  ".join(ns.ch) + " · verifica cada esglaó"
+                                       if ns.ch else "no")]
         console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",
                             border_style="bright_cyan", title_align="left"))
         return

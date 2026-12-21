@@ -253,6 +253,32 @@ def write_csv(path, signals):
             f.write(f"{t:.9f}," + ",".join(str(level[n]) for n in signals) + "\n")
 
 
+def write_bin(folder, signals):
+    """El mateix format binari que exporta el Logic 2, amb ``canals.json``."""
+    import struct
+
+    from rs485_labtest.wire import BIN_HEADER
+    os.makedirs(folder, exist_ok=True)
+    names = {}
+    for i, (name, s) in enumerate(signals.items()):
+        names[str(i)] = name
+        with open(os.path.join(folder, f"digital_{i}.bin"), "wb") as f:
+            f.write(BIN_HEADER.pack(b"<SALEAE>", 0, 0, s.initial, 0.0, s.end, len(s.edges)))
+            f.write(struct.pack(f"<{len(s.edges)}d", *s.edges))
+    with open(os.path.join(folder, "canals.json"), "w", encoding="utf-8") as f:
+        json.dump(names, f)
+
+
+def test_binary_export_roundtrip(tmp_path):
+    from rs485_labtest.wire import load_capture
+    sig = Scene(n=3).signals()
+    write_bin(str(tmp_path), sig)
+    back = load_capture(str(tmp_path))
+    assert list(back) == list(sig)
+    for n in sig:
+        assert back[n].initial == sig[n].initial and back[n].edges == sig[n].edges
+
+
 def test_csv_roundtrip(tmp_path):
     sig = Scene(n=3).signals()
     write_csv(tmp_path / "digital.csv", sig)

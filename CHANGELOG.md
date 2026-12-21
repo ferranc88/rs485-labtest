@@ -8,6 +8,31 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-21
+
+### Added
+- **Mode `bus` verificat amb el Saleae** (`bus --ch 0=conv.DI 1=conv.DE 2=conv.RO`):
+  mentre corre la campanya, el Saleae captura a trossos de 2 s
+  (`--saleae-chunk`) i cada esglaó es contrasta amb el que diu el test:
+  velocitat real de la central i de cada mòdul, pausa real, si totes les
+  interrogacions que el test dona per bones surten al cable, respostes que hi
+  arriben però el test dona per perdudes, i el temps que el driver triga a
+  deixar anar el bus. L'informe porta la taula «el que diu el test i el que hi
+  ha al cable». Només es desen les captures que no coincideixen
+  (`--keep-captures` per desar-les totes). També al wizard.
+- **Panell en directe** (`rs485-labtest saleae-panell`): pantalla a part amb la
+  velocitat dita i la real, l'historial de captures, cada punta, pauses, temps
+  de resposta i del DE. S'obre sol en una finestra nova si l'equip té
+  escriptori. L'anàlisi corre en un procés a part, amb prioritat baixa, per no
+  destorbar els temps del test.
+
+### Changed
+- Les captures de Saleae s'exporten en binari (10-20 vegades més ràpid de
+  llegir que el CSV). `--replay` llegeix tots dos formats.
+- La traça de la central fa servir el rellotge d'alta resolució i apunta quan
+  comença cada interrogació (a Windows, `time.monotonic()` només avança cada
+  15,6 ms).
+
 ## [0.6.0] - 2026-12-20
 
 ### Added

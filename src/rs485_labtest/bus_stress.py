@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -96,12 +97,14 @@ class Options:
 class BusStress:
     def __init__(self, master: BusMaster, names: dict[int, str], install: Install,
                  opts: Options, say: Callable[[str], None] = print,
-                 emit: Callable[..., None] | None = None) -> None:
+                 emit: Callable[..., None] | None = None,
+                 verify: Any = None) -> None:
         self.m = master
         self.names = names
         self.inst = install
         self.o = opts
         self.say = say
+        self.verify = verify            # Saleae: comprova cada esglao al cable
         self.emit = emit or (lambda k, **msg: None)     # cap a la vista animada
         if emit is not None:
             master.on_progress = lambda p: self.emit("prog", **p)
@@ -139,8 +142,10 @@ class BusStress:
         self.emit("step", stage=stage, value=value, unit=unit, baud=baud,
                   gap_ms=gap_ms, duration_s=duration_s)
         self._stats = self._snapshot()
-        self.m.go(baud)
-        raw = self.m.run_traffic(traffic, gap_ms, turn_us, duration_s, on_tick=on_tick)
+        rec["gap_ms"] = gap_ms
+        with self.verify.around(rec) if self.verify else nullcontext():
+            self.m.go(baud)
+            raw = self.m.run_traffic(traffic, gap_ms, turn_us, duration_s, on_tick=on_tick)
         tally: dict[int, NodeTally] = raw.pop("tally")
         rec.update(raw)
         after: dict[int, dict[str, int] | None] = {}
@@ -161,10 +166,16 @@ class BusStress:
             rec["state"] = BROKEN
         else:
             rec["state"] = ERRORS if worst > self.o.max_fer else NET
+        if self.verify and not rec["interrupted"]:
+            rec["wire"] = self.verify.check(rec)
         self.steps.append(rec)
         self.say(self._line(rec))
         self.emit("done", stage=stage, value=value, unit=unit, state=rec["state"],
                   tx=tx, fer=rec["fer"])
+        wire = rec.get("wire")
+        if wire:
+            self.emit("info", text=("✔ cable: " if wire["ok"] else "✖ cable: ")
+                      + (wire["cable"] if wire["ok"] else "; ".join(wire["notes"])))
         return rec
 
     def _node_record(self, addr: int, t: NodeTally,
@@ -197,6 +208,10 @@ class BusStress:
         for a, n in rec["nodes"].items():
             if n["ok"] < n["tx"]:
                 s += f"\n      └ {describe_node(a, n)}"
+        wire = rec.get("wire")
+        if wire:
+            s += f"\n      {'✔' if wire['ok'] else '✖'} al cable: {wire['cable']}"
+            s += "".join(f"\n        ! {n}" for n in wire["notes"])
         return s
 
     # ---- pujades
@@ -422,7 +437,9 @@ def exit_code(doc: dict[str, Any]) -> int:
     """
     nominal = doc["nominal"]
     bad = doc["aborted"] or doc["lost"] or nominal is None or nominal["state"] != NET
-    return 1 if bad else 0
+    # amb el Saleae: si ni la instal.lacio normal quadra amb el cable, res no val
+    wire = (nominal or {}).get("wire")
+    return 1 if bad or (wire is not None and not wire["ok"]) else 0
 
 
 def _value(x: float, unit: str) -> str:
@@ -492,6 +509,14 @@ def summary_lines(doc: dict[str, Any], install: Install) -> list[str]:
         if alarms:
             out.append(f"Moduls que en algun esglao superen {install.retries} errors "
                        f"seguits (una {install.title} donaria fallada de bus): {alarms}")
+    checked = [s for s in doc["steps"] if s.get("wire")]
+    if checked:
+        bad = [s for s in checked if not s["wire"]["ok"]]
+        out.append(f"Verificat amb el Saleae: {len(checked) - len(bad)} de {len(checked)} "
+                   f"esglaons diuen el que hi ha al cable"
+                   + ("" if not bad else ". **No coincideixen:** " + "; ".join(
+                       f"{s['stage']} {_value(s['value'], s['unit'])} ("
+                       + "; ".join(s["wire"]["notes"]) + ")" for s in bad[:6])))
     if doc["lost"]:
         out.append(f"**Moduls perduts que no es recuperen: {doc['lost']}**")
     if doc["aborted"]:
@@ -525,6 +550,18 @@ def write_bus_report(doc: dict[str, Any], meta: dict[str, Any], install: Install
         md.append(head + f"| {s['tx']} | {100 * s['fer']:.3f}% "
                   f"| {100 * s['occupancy']:.0f}% | {s['lat'].get('p99', '-')} "
                   f"| {s['junk']} |")
+    checked = [s for s in doc["steps"] if s.get("wire")]
+    if checked:
+        md += ["", "## El que diu el test i el que hi ha al cable (Saleae)", "",
+               "| Prova | Valor | Diem | Al cable | Coincideix |", "|---|---|---|---|---|"]
+        for s in checked:
+            w = s["wire"]
+            said = f"{s['baud']} bps, pausa {s['gap_ms']:g} ms, {s['state']}"
+            md.append(f"| {s['stage']} | {_value(s['value'], s['unit'])} | {said} "
+                      f"| {w['cable']} | {'sí' if w['ok'] else '**no**: ' + '; '.join(w['notes'])} |")
+        md += ["", "Les captures dels esglaons que no coincideixen queden a "
+                   f"`{os.path.dirname(checked[0]['wire']['folder'])}` i es poden mirar "
+                   "amb `rs485-labtest sonda --replay` o amb el Logic 2."]
     bad = [s for s in doc["steps"] if s["state"] in (ERRORS, BROKEN)]
     if bad:
         md += ["", "## On falla", ""]

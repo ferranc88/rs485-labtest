@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from typing import Any, Callable
 
 from . import __version__
@@ -109,6 +109,29 @@ def _battery_opts(p: argparse.ArgumentParser) -> None:
                         "RS485_TELEGRAM_CHAT_ID; off = mai")
 
 
+def _saleae_opts(p: argparse.ArgumentParser, verify: bool = False) -> None:
+    """Opcions del Saleae, compartides per 'sonda' i per 'bus' verificat."""
+    p.add_argument("--ch", nargs="+", metavar="N=PUNT",
+                   help=("verifica cada esglao amb un Saleae. " if verify else "")
+                   + "On va cada punta: canal=convertidor.PIN amb PIN = DI, RO o DE "
+                     "(DE i RE units, un sol canal); p.ex. 0=conv.DI 1=conv.DE 2=conv.RO")
+    p.add_argument("--sample-rate", type=int, default=25_000_000,
+                   help="mostres per segon del Saleae (per defecte %(default)s)")
+    p.add_argument("--threshold", type=float, choices=[1.2, 1.8, 3.3], default=3.3,
+                   help="tensio logica del Saleae, nomes als Pro (per defecte %(default)s)")
+    p.add_argument("--de-active-low", action="store_true",
+                   help="el DE habilita a 0 en lloc d'a 1")
+    p.add_argument("--simulate", action="store_true",
+                   help="fa servir un Saleae simulat (per provar la instal.lacio)")
+    if verify:
+        p.add_argument("--saleae-chunk", type=float, default=2.0, metavar="S",
+                       help="segons de cada captura en directe (per defecte %(default)s)")
+        p.add_argument("--no-panel", action="store_true",
+                       help="no obris el panell del Saleae en una finestra a part")
+        p.add_argument("--keep-captures", action="store_true",
+                       help="desa tambe les captures dels esglaons que coincideixen")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="rs485-labtest", description=DESCRIPTION,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -129,6 +152,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "d'eco punt a punt")
 
     sub.add_parser("wizard", help="assistent interactiu: et pregunta i llança")
+    ppn = sub.add_parser("saleae-panell",
+                         help="pantalla en directe del Saleae mentre corre 'bus --ch ...'")
+    ppn.add_argument("--dir", default=None,
+                     help="carpeta de captures (per defecte, la mes recent de results/)")
     sub.add_parser("notify-test", help="prova la config de notificacions Telegram")
     sub.add_parser("notify-setup",
                    help="configura Telegram en aquest equip (demana el token sense "
@@ -241,13 +268,12 @@ def build_parser() -> argparse.ArgumentParser:
     pbus.add_argument("--seed", type=int, default=None)
     pbus.add_argument("--notify", choices=["auto", "telegram", "off"], default="auto",
                       help="resum per Telegram en acabar")
+    _saleae_opts(pbus, verify=True)
 
     psn = sub.add_parser("sonda",
                          help="captura els pins del driver amb un Saleae mentre corre el "
                               "bus i compara el que es genera amb el que hi arriba")
-    psn.add_argument("--ch", nargs="+", metavar="N=PUNT",
-                     help="on va cada punta: canal=convertidor.PIN amb PIN = DI, RO o DE; "
-                          "p.ex. 0=conv1.RO 1=conv2.DI 2=conv2.DE")
+    _saleae_opts(psn)
     psn.add_argument("--check", action="store_true",
                      help="nomes comprova el Saleae i que es veu a cada punta, sense bus")
     psn.add_argument("--replay", default=None, metavar="CARPETA",
@@ -265,14 +291,6 @@ def build_parser() -> argparse.ArgumentParser:
     psn.add_argument("--stopbits", type=float, choices=[1, 1.5, 2], default=None)
     psn.add_argument("--seconds", type=float, default=3.0,
                      help="segons de captura per velocitat (per defecte %(default)s)")
-    psn.add_argument("--sample-rate", type=int, default=25_000_000,
-                     help="mostres per segon (per defecte %(default)s)")
-    psn.add_argument("--threshold", type=float, choices=[1.2, 1.8, 3.3], default=3.3,
-                     help="tensio logica, nomes als Pro (per defecte %(default)s)")
-    psn.add_argument("--de-active-low", action="store_true",
-                     help="el DE habilita a 0 en lloc d'a 1")
-    psn.add_argument("--simulate", action="store_true",
-                     help="fa servir un Saleae simulat (per provar la instal.lacio)")
     psn.add_argument("--label", default="")
     psn.add_argument("--notes", default="")
     psn.add_argument("--outdir", default="results")
@@ -573,7 +591,7 @@ def _run_sonda(args: argparse.Namespace) -> None:
         run_probe,
         stamp_utc,
     )
-    from .wire import load_csv
+    from .wire import load_capture
 
     if args.replay:
         print(f"\nInforme: {analyze_folder(args.replay)}")
@@ -598,7 +616,7 @@ def _run_sonda(args: argparse.Namespace) -> None:
             if args.check:
                 with probe.capture(folder):
                     time.sleep(args.seconds)
-                print("\n".join(check_lines(load_csv(os.path.join(folder, "digital.csv")))))
+                print("\n".join(check_lines(load_capture(folder))))
                 return
             if not args.port or not args.slave_ports:
                 sys.exit("[sonda] falten --port (central) i --slave-ports (moduls)")
@@ -671,7 +689,32 @@ def _run_bus(args: argparse.Namespace) -> None:
     stats = LoopStats(label, inst.title, names)
     doc: dict[str, Any] | None = None
     dead: list[int] = []
-    with _bus_session(args, names, seed) as (master, slaves):
+    probe_stack = ExitStack()
+    probe = None
+    if getattr(args, "ch", None):
+        from .probe import ProbeError, SaleaeProbe, parse_channels
+        try:
+            channels = parse_channels(args.ch)
+            probe = probe_stack.enter_context(SaleaeProbe(
+                channels, args.sample_rate, args.threshold, args.simulate))
+        except (ValueError, ProbeError) as exc:
+            sys.exit(f"[bus] Saleae: {exc}")
+        print(f"  Saleae    {probe.model}, {args.sample_rate / 1e6:g} MS/s · "
+              + ", ".join(f"{i}={n}" for i, n in channels.items())
+              + " · verifica cada esglao")
+    # el Saleae es tanca l'ultim, tambe si falla obrir els ports
+    with probe_stack, _bus_session(args, names, seed) as (master, slaves):
+        verifier = None
+        if probe is not None:
+            from .saleae_live import StepVerifier, open_panel_window
+            live_dir = laps_path[:-len("_voltes.jsonl")] + "_saleae"
+            verifier = probe_stack.enter_context(closing(StepVerifier(
+                probe, master, live_dir, args.parity, args.stopbits, args.de_active_low,
+                args.saleae_chunk, args.keep_captures)))
+            shown = not args.no_panel and open_panel_window(live_dir)
+            print("  Panell    " + ("obert en una finestra a part" if shown else
+                                    "per veure'l, en un altre terminal:  "
+                                    "rs485-labtest saleae-panell"))
         opts = Options(nominal_s=args.nominal, step_s=args.duration,
                        soak_s=args.soak, max_baud=args.max_baud,
                        max_fer=args.max_fer, break_fer=args.break_fer)
@@ -689,7 +732,8 @@ def _run_bus(args: argparse.Namespace) -> None:
                 say(f"\n========== VOLTA {n} ==========")
                 if emit is not None:
                     emit("lap", n=n)
-            doc = BusStress(master, names, inst, opts, say=say, emit=emit).run()
+            doc = BusStress(master, names, inst, opts, say=say, emit=emit,
+                            verify=verifier).run()
             return doc
 
         def save_lap(summary: dict[str, Any], lap_doc: dict[str, Any]) -> None:
@@ -928,6 +972,10 @@ def main(argv: list[str] | None = None) -> None:
         return
     if args.mode == "notify-setup":
         _notify_setup()
+        return
+    if args.mode == "saleae-panell":
+        from .saleae_live import run_panel
+        run_panel(args.dir)
         return
 
     if args.mode == "wizard":

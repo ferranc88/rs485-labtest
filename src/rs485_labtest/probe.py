@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -16,7 +17,15 @@ from typing import Any, Callable
 
 from .bus import BusMaster
 from .bus_stress import Install, install_traffic
-from .wire import Route, Signal, analyze, estimate_baud, load_csv, report_lines
+from .wire import (
+    CHANNELS_FILE,
+    Route,
+    Signal,
+    analyze,
+    estimate_baud,
+    load_capture,
+    report_lines,
+)
 
 DEFAULT_RATE = 25_000_000          # val per a Logic 8, Pro 8 i Pro 16
 SAMPLES_PER_BIT = 16               # per sota d'aixo les mesures de temps no valen
@@ -100,8 +109,11 @@ class SaleaeProbe:
         self._manager.close()
 
     @contextmanager
-    def capture(self, folder: str) -> Iterator[None]:
-        """Captura tot el que passi dins del ``with`` i ho desa a ``folder``."""
+    def capture(self, folder: str) -> Iterator[Callable[[], None]]:
+        """Captura el que passi dins del ``with`` i ho desa a ``folder``.
+
+        Dona una funcio per aturar-la abans (es pot cridar des d'un altre fil).
+        """
         api = self._api
         os.makedirs(folder, exist_ok=True)
         config = api.LogicDeviceConfiguration(
@@ -114,14 +126,28 @@ class SaleaeProbe:
                                               device_configuration=config)
         except api.SaleaeError as exc:
             raise ProbeError(f"el Saleae no pot comencar la captura: {exc}") from exc
+        lock = threading.Lock()
+        stopped = False
+
+        def stop() -> None:
+            nonlocal stopped
+            with lock:
+                if not stopped:
+                    stopped = True
+                    cap.stop()
+
         with cap:
             try:
-                yield
+                yield stop
             finally:
                 try:
-                    cap.stop()
-                    cap.export_raw_data_csv(os.path.abspath(folder),
-                                            digital_channels=list(self.channels))
+                    stop()
+                    # en binari: llegir-lo es desenes de vegades mes rapid que el CSV
+                    cap.export_raw_data_binary(os.path.abspath(folder),
+                                               digital_channels=list(self.channels))
+                    with open(os.path.join(folder, CHANNELS_FILE), "w",
+                              encoding="utf-8") as f:
+                        json.dump({str(i): n for i, n in self.channels.items()}, f)
                 except api.SaleaeError as exc:
                     raise ProbeError(f"la captura ha fallat: {exc}") from exc
 
@@ -195,7 +221,7 @@ def analyze_folder(folder: str, say: Callable[[str], None] = print) -> str:
         with open(os.path.join(sub, "traca.json"), encoding="utf-8") as f:
             trace = json.load(f)
         say(f"  analitzant {run['baud']} bps ({len(trace)} interrogacions)...")
-        res, learnt = analyze(load_csv(os.path.join(sub, "digital.csv")), trace, run["baud"],
+        res, learnt = analyze(load_capture(sub), trace, run["baud"],
                               meta["parity"], meta["stopbits"], meta["de_active_low"], route)
         # el cami s'apren de la primera captura on passa alguna cosa
         if route is None and learnt.req:
