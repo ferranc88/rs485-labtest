@@ -8,6 +8,13 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-21
+
+### Added
+- **`genera --manual`**: s'està a cada velocitat fins que premis Enter. `a` torna a
+  l'anterior, un número hi va directe (encara que no fos a la llista) i `q` acaba amb
+  la taula. També al wizard.
+
 ## [0.11.1] - 2026-12-21
 
 ### Fixed

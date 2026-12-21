@@ -281,6 +281,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "57600 115200 230400 307200 460800)")
     pgn.add_argument("--seconds", type=float, default=30.0,
                      help="segons a cada velocitat (per defecte %(default)s)")
+    pgn.add_argument("--manual", action="store_true",
+                     help="s'esta a cada velocitat fins que premis Enter; tambe es pot "
+                          "tornar enrere (a), escriure una velocitat o acabar (q)")
     pgn.add_argument("--loop", action="store_true",
                      help="en acabar torna a comencar, fins que l'aturis amb Ctrl-C")
     pgn.add_argument("--install", choices=list(INSTALLS), default="generic",
@@ -705,7 +708,7 @@ def _run_genera(args: argparse.Namespace) -> None:
     """Comunicacio sostinguda a cada velocitat, amb el panell del Saleae al davant."""
     import copy
 
-    from .generate import DEFAULT_BAUDS, conclusion, generate, table
+    from .generate import DEFAULT_BAUDS, Keys, conclusion, generate, table
 
     inst = INSTALLS[args.install]
     args.parity = args.parity or inst.parity
@@ -716,9 +719,10 @@ def _run_genera(args: argparse.Namespace) -> None:
     base = os.path.join(args.outdir, f"genera_{label}_{_stamp()}")
     os.makedirs(args.outdir, exist_ok=True)
 
-    print(f"\n=== GENERADOR === {args.seconds:g} s a cada velocitat: "
+    print("\n=== GENERADOR === "
+          + ("canvi a mà: " if args.manual else f"{args.seconds:g} s a cada velocitat: ")
           + ", ".join(str(b) for b in bauds) + " bps"
-          + (" · sense final (Ctrl-C per aturar)" if args.loop else ""))
+          + (" · sense final (Ctrl-C per aturar)" if args.loop and not args.manual else ""))
     print(f"  central   {args.port}")
     for a, p in names.items():
         print(f"  modul {a:>2}  {p}")
@@ -731,14 +735,16 @@ def _run_genera(args: argparse.Namespace) -> None:
             yield master
 
     with _saleae_verifier(args, base + "_saleae") as verifier:
-        rows = generate(session, bauds, args.seconds, inst, verifier, args.loop)
+        rows = generate(session, bauds, args.seconds, inst, verifier, args.loop,
+                        keys=Keys() if args.manual else None)
 
     lines = [*table(rows, names), "", *conclusion(rows)]
     with open(base + ".md", "w", encoding="utf-8") as f:
         f.write("\n".join([f"# Generador: {label}", "",
                            f"- **Central:** {args.port}",
                            *(f"- **Mòdul {a}:** {p}" for a, p in names.items()),
-                           f"- **Temps a cada velocitat:** {args.seconds:g} s", "",
+                           "- **Temps a cada velocitat:** "
+                           + ("a mà" if args.manual else f"{args.seconds:g} s"), "",
                            *lines, ""]))
     print("\n=== RESULTAT ===")
     print("\n".join(lines))

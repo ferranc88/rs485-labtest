@@ -209,6 +209,7 @@ def build_namespace(answers: dict[str, Any]) -> tuple[str, argparse.Namespace]:
         ns.bauds = list(answers.get("bauds") or []) or None
         ns.parity = ns.stopbits = None                   # els de la instal.lacio
         ns.seconds = float(answers.get("seconds", 30.0))
+        ns.manual = bool(answers.get("manual", False))
         ns.loop = bool(answers.get("loop", False))
         ns.ch = list(answers.get("ch") or []) or None
         ns.sample_rate = int(answers.get("sample_rate", 25_000_000))
@@ -437,8 +438,10 @@ def _ask_genera(console: Any, answers: dict[str, Any]) -> None:  # pragma: no co
             break
         except ValueError as exc:
             console.print(f"[red]{exc}[/]")
-    answers["seconds"] = FloatPrompt.ask("Segons a cada velocitat", default=30.0)
-    answers["loop"] = Confirm.ask("En acabar, torno a començar?", default=False)
+    answers["manual"] = Confirm.ask("Canviar de velocitat a mà, prement Enter?", default=True)
+    if not answers["manual"]:
+        answers["seconds"] = FloatPrompt.ask("Segons a cada velocitat", default=30.0)
+        answers["loop"] = Confirm.ask("En acabar, torno a començar?", default=False)
     if Confirm.ask("Veure el senyal en directe amb el Saleae?", default=True):
         _explain(console,
                  "C = convertidor de la central, M1 = el del modul 1. Noms curts, que al "
@@ -724,7 +727,8 @@ def _print_summary(console: Any, mode: str, ns: argparse.Namespace) -> None:  # 
         lines = ["[bold]mode[/] genera (comunicació sostinguda)",
                  f"[bold]central[/] {ns.port}",
                  *(f"[bold]mòdul {i}[/] {p}" for i, p in enumerate(ns.slave_ports, 1)),
-                 f"[bold]velocitats[/] {ns.bauds} · {ns.seconds:g} s cadascuna"
+                 f"[bold]velocitats[/] {ns.bauds} · "
+                 + ("canvi a mà, amb Enter" if ns.manual else f"{ns.seconds:g} s cadascuna")
                  + (" · sense final" if ns.loop else ""),
                  "[bold]Saleae[/] " + ("  ".join(ns.ch) if ns.ch else "no")]
         console.print(Panel("\n".join(lines), title="[bright_cyan]resum[/]",

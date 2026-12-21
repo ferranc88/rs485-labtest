@@ -8,7 +8,7 @@ import pytest
 from rs485_labtest import cli
 from rs485_labtest.bus import BusMaster
 from rs485_labtest.bus_stress import INSTALLS
-from rs485_labtest.generate import answers, conclusion, generate, table
+from rs485_labtest.generate import Keys, answers, conclusion, generate, table
 from rs485_labtest.saleae_live import StepVerifier
 from rs485_labtest.transport import BaudNotSupported
 from rs485_labtest.wire import pc_signal
@@ -174,3 +174,53 @@ def test_the_pc_is_judged_apart_from_the_modules():
 def test_anything_wrong_in_the_signal_is_a_no_with_its_reason(parts, why):
     pc = pc_signal(parts, 230400)
     assert not pc["ok"] and why in "; ".join(pc["why"])
+
+
+# ------------------------------------------------------------------ canvi a ma
+class Typed:
+    """Un teclat: deixa anar cada linia quan el test ja fa una estona que hi es."""
+
+    def __init__(self, *lines, wait=0.35):
+        self.lines, self.wait = lines, wait
+
+    def __iter__(self):
+        import time
+        for line in self.lines:
+            time.sleep(self.wait)
+            yield line + "\n"
+
+
+def test_manual_moves_only_when_told_and_wherever_told():
+    session, opened = sessions()
+    said = []
+    # endavant, endavant, enrere, una velocitat que no era a la llista, i prou
+    keys = Keys(Typed("", "", "a", "38400", "q", wait=0.5), said.append)
+    rows = generate(session, [57600, 115200, 230400], 0.01, INSTALLS["generic"],
+                    say=said.append, keys=keys)
+    assert opened == [57600, 115200, 230400, 115200, 38400]
+    assert all(n["ok"] == n["tx"] > 1 for r in rows for n in r["nodes"].values())
+    assert "Enter = següent" in "\n".join(said) and "fins que ho diguis" in said[0]
+
+
+def test_manual_wraps_around_and_ignores_what_it_does_not_understand():
+    session, opened = sessions()
+    said = []
+    keys = Keys(Typed("hola", "12", "a", "q"), said.append)
+    generate(session, [57600, 115200], 1, INSTALLS["generic"], say=said.append, keys=keys)
+    assert opened == [57600, 115200]                 # enrere des de la primera: a l'ultima
+    assert sum("no ho entenc" in s for s in said) == 2
+
+
+def test_manual_waits_even_if_the_adapter_refuses_a_speed():
+    session, opened = sessions(refuse=(230400,))
+    keys = Keys(Typed("", "q"), lambda s: None)
+    rows = generate(session, [230400, 115200], 1, INSTALLS["generic"], say=lambda s: None,
+                    keys=keys)
+    assert rows[0]["error"] and opened == [115200]
+
+
+def test_manual_ends_if_the_keyboard_goes_away():
+    session, opened = sessions()
+    generate(session, [57600, 115200], 1, INSTALLS["generic"], say=lambda s: None,
+             keys=Keys([]))
+    assert opened == [57600]

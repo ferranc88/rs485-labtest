@@ -120,7 +120,8 @@ class StepVerifier:
         step = dict(stage=rec["stage"], baud=rec["baud"], gap_ms=rec.get("gap_ms", 0.0))
         trace: list[dict[str, Any]] = []
         assert self.master is not None
-        self.master.trace = trace
+        master = self.master
+        master.trace = trace
         self._step, self._skipped = [], 0
         stop = threading.Event()
 
@@ -145,6 +146,7 @@ class StepVerifier:
                     self._submit(sub, self._inside(snapshot, t0, t1), step)
                     # si l'estona ja s'ha acabat, no val la pena engegar res
                     if self.window is not None and not stop.is_set() and self.window.record():
+                        master.trace = None            # ja esta mesurat: que no creixi
                         stop.wait()                    # el Logic 2 grava en directe
                         self.window.stop()
                         return

@@ -11,7 +11,12 @@ partida: per provar limits va be, per mirar un senyal que falla, no.
 
 from __future__ import annotations
 
+import math
+import queue
 import sys
+import threading
+import time
+from collections.abc import Iterable
 from contextlib import AbstractContextManager
 from typing import Any, Callable
 
@@ -29,33 +34,89 @@ def _share(t: NodeTally) -> str:
     return "-" if not t.tx else f"{100 * t.ok / t.tx:.0f}% de {t.tx}"
 
 
+HELP = "Enter = següent · a = anterior · un número = aquella velocitat · q = acabar"
+
+
+class Keys:
+    """Ordres escrites al teclat mentre corre el test (mode manual)."""
+
+    def __init__(self, stream: Iterable[str] | None = None,
+                 say: Callable[[str], None] = print) -> None:
+        self._stream = sys.stdin if stream is None else stream
+        self._say = say
+        self._lines: queue.Queue[str] = queue.Queue()
+        self._next: str | None = None
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        for line in self._stream:
+            self._lines.put(line.strip().lower())
+        self._lines.put("q")                    # sense teclat no hi hauria manera d'acabar
+
+    def ready(self) -> bool:
+        """Hi ha una ordre bona esperant? Les que no s'entenen s'avisen i es descarten."""
+        while self._next is None and not self._lines.empty():
+            line = self._lines.get()
+            if line in ("", "a", "q") or (line.isdigit() and int(line) >= 300):
+                self._next = line
+            else:
+                self._say(f"   no ho entenc: {line!r}.  {HELP}")
+        return self._next is not None
+
+    def take(self) -> str:
+        while not self.ready():
+            time.sleep(0.05)
+        out, self._next = self._next or "", None
+        return out
+
+
 def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds: list[int],
              dwell_s: float, inst: Install, verifier: Any = None, loop: bool = False,
-             say: Callable[[str], None] = print) -> list[dict[str, Any]]:
-    """Recorre les velocitats, ``dwell_s`` segons cadascuna. Ctrl-C ho atura."""
+             say: Callable[[str], None] = print, keys: Keys | None = None
+             ) -> list[dict[str, Any]]:
+    """Recorre les velocitats, ``dwell_s`` segons cadascuna. Ctrl-C ho atura.
+
+    Amb ``keys`` s'esta a cada velocitat fins que l'operador ho diu.
+    """
     rows: list[dict[str, Any]] = []
-    lap = 0
+    bauds = list(bauds)
+    lap, k = 1, 0
     try:
         while True:
-            lap += 1
-            for k, baud in enumerate(bauds):
-                say(f"\n== {baud} bps · {dwell_s:g} s"
-                    + (f" · volta {lap}" if loop else "")
-                    + f" · {k + 1} de {len(bauds)}")
-                row = _one_speed(session, baud, dwell_s, inst, verifier, say)
-                row["lap"] = lap
-                rows.append(row)
-                if row.get("interrupted"):
-                    return rows
-            if not loop:
+            say(f"\n== {bauds[k]} bps · "
+                + ("fins que ho diguis" if keys else f"{dwell_s:g} s")
+                + (f" · volta {lap}" if loop else "") + f" · {k + 1} de {len(bauds)}")
+            if keys:
+                say(f"   {HELP}")
+            row = _one_speed(session, bauds[k], math.inf if keys else dwell_s, inst, verifier,
+                             say, keys)
+            row["lap"] = lap
+            rows.append(row)
+            if row.get("interrupted"):
                 return rows
+            if keys:
+                order = keys.take()
+                if order == "q":
+                    return rows
+                if order.isdigit():
+                    if int(order) not in bauds:
+                        bauds.insert(k + 1, int(order))
+                    k = bauds.index(int(order))
+                else:
+                    k = (k + (-1 if order == "a" else 1)) % len(bauds)
+                continue
+            k += 1
+            if k == len(bauds):
+                if not loop:
+                    return rows
+                lap, k = lap + 1, 0
     except KeyboardInterrupt:
         return rows
 
 
 def _one_speed(session: Callable[[int], AbstractContextManager[BusMaster]], baud: int,
                dwell_s: float, inst: Install, verifier: Any,
-               say: Callable[[str], None]) -> dict[str, Any]:
+               say: Callable[[str], None], keys: Keys | None = None) -> dict[str, Any]:
     row: dict[str, Any] = dict(baud=baud, nodes={}, wire=None, error=None)
     try:
         with session(baud) as master:
@@ -63,14 +124,16 @@ def _one_speed(session: Callable[[int], AbstractContextManager[BusMaster]], baud
             rec = dict(stage="genera", value=baud, unit="bps", baud=baud, gap_ms=inst.gap_ms)
 
             def tick(tally: dict[int, NodeTally], elapsed: float) -> None:
-                say(f"   {elapsed:4.0f}/{dwell_s:g} s   contesten: "
+                say(f"   {elapsed:4.0f}" + ("" if keys else f"/{dwell_s:g}")
+                    + " s   contesten: "
                     + "   ".join(f"mòdul {a} {_share(t)}" for a, t in tally.items())
                     + f"   (va per la #{master.seq})")
 
             def talk() -> dict[str, Any]:
                 return master.run_traffic(probe_traffic, inst.gap_ms,
                                           int(inst.turn_ms * 1000), dwell_s, on_tick=tick,
-                                          tick_s=TICK_S, insist=True)
+                                          tick_s=2 * TICK_S if keys else TICK_S, insist=True,
+                                          until=keys.ready if keys else None)
 
             if verifier is None:
                 res = talk()

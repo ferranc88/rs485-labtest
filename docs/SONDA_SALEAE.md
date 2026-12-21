@@ -140,6 +140,9 @@ rs485-labtest genera --port /dev/ttyUSB0 --slave-ports /dev/ttyACM1 /dev/ttyACM0
     --ch 1=C.DE 2=C.DI 3=C.RO 5=M1.DE 6=M1.DI 7=M1.RO --loop
 ```
 
+**Canviar a mà:** amb `--manual` s'està a cada velocitat fins que premis Enter. `a`
+torna a l'anterior, un número (p. ex. `307200`) hi va directe i `q` acaba.
+
 A cada velocitat respon dues preguntes per separat:
 
 - **El PC genera el que toca?** Ho diu el Saleae al primer punt on veu les preguntes:

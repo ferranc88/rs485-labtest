@@ -265,8 +265,9 @@ class BusMaster:
             addr, OP_POLL, POLL.pack(resp, turn_us) + self.rng.randbytes(req), timeout)
         if status == "ok" and answer != filler(addr, seq, resp):
             status = "mismatch"
-        if self.trace is not None:
-            self.trace.append(dict(seq=seq, addr=addr, req=self._last_frame.hex(),
+        trace = self.trace                   # un altre fil el pot treure en qualsevol moment
+        if trace is not None:
+            trace.append(dict(seq=seq, addr=addr, req=self._last_frame.hex(),
                                    resp=resp, status=status, rtt_ms=rtt,
                                    t=started, dur=time.perf_counter() - started))
         return status, rtt
@@ -329,10 +330,12 @@ class BusMaster:
     def run_traffic(self, traffic: Traffic, gap_ms: float, turn_us: int,
                     duration_s: float,
                     on_tick: Callable[[dict[int, NodeTally], float], None] | None = None,
-                    tick_s: float = 60.0, insist: bool = False) -> dict[str, Any]:
+                    tick_s: float = 60.0, insist: bool = False,
+                    until: Callable[[], bool] | None = None) -> dict[str, Any]:
         """Interroga els moduls en rotacio, com una central, durant un temps.
 
-        Si no contesta ningu para abans d'hora, excepte amb ``insist``.
+        Si no contesta ningu para abans d'hora, excepte amb ``insist``. Amb
+        ``until`` tambe para quan aquesta funcio digui que si.
         """
         tally = {a: NodeTally() for a in self.nodes}
         line0 = dict(self.line)
@@ -342,7 +345,7 @@ class BusMaster:
         try:
             while True:
                 now = time.monotonic()
-                if now - t0 >= duration_s:
+                if now - t0 >= duration_s or (until is not None and until()):
                     break
                 if on_tick is not None and now - last_tick >= tick_s:
                     last_tick = now
