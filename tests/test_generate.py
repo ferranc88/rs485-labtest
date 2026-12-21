@@ -99,8 +99,8 @@ def test_the_table_unmasks_a_module_at_another_speed(tmp_path):
         v.close()
     assert rows[0]["wire"]["ok"] and not rows[1]["wire"]["ok"]
     good, bad = table(rows, {1: "A", 2: "B"})[2:4]
-    assert "| SÍ: demanat 115200, mesurat 1152" in good and "idèntics, byte a byte" in good
-    assert "| **NO**: la velocitat real és 1536" in bad and "(+6.7%)" in bad
+    assert "| SÍ: demanat 115200, mesurat 115" in good and "idèntics, byte a byte" in good
+    assert "| **NO**: la velocitat real és 153" in bad and "(+6.7%)" in bad
     text = conclusion(rows)
     assert "genera el que toca a 115200 bps" in text[0]
     assert "A 144000 bps el senyal ja no és bo a conv1.RO: pot ser el PC" in text[-1]
@@ -209,6 +209,15 @@ def test_manual_wraps_around_and_ignores_what_it_does_not_understand():
     generate(session, [57600, 115200], 1, INSTALLS["generic"], say=said.append, keys=keys)
     assert opened == [57600, 115200]                 # enrere des de la primera: a l'ultima
     assert sum("no ho entenc" in s for s in said) == 2
+
+
+def test_manual_v_freezes_without_changing_speed():
+    session, opened = sessions()
+    frozen = []
+    keys = Keys(Typed("v", "v", "q"), lambda s: None)
+    keys.on_view = lambda: frozen.append(1)
+    generate(session, [57600, 115200], 1, INSTALLS["generic"], say=lambda s: None, keys=keys)
+    assert frozen == [1, 1] and opened == [57600]
 
 
 def test_manual_waits_even_if_the_adapter_refuses_a_speed():

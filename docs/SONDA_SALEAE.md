@@ -167,8 +167,11 @@ pantalla de l'equip que té el Saleae. A cada velocitat o esglaó:
    Serial*, a la velocitat del moment) i les **nostres trames**.
 3. El Logic 2 grava **en directe** la resta de l'estona, descodificant.
 
-Sobre el senyal hi surt, per exemple, `→ mòdul 2 · #548 · 82 B · CRC bo` i després
-`← mòdul 2 · #548 · 76 B · CRC bo`. El `#` és el número de la interrogació, el mateix
+Sobre el senyal hi surt, per exemple, `→ mòdul 2 · #548 · 57614 bps (+0.0%) · 82 B · CRC
+bo` i després `← mòdul 2 · #548 · 57950 bps (+0.6%) · 76 B · CRC bo`. La velocitat és la
+mesurada en aquella trama. La taula de la dreta porta el mateix en columnes, i la
+fletxa de cada fila salta a la trama. Amb `v` (mode manual) es congela per mirar-ho amb
+calma. La gravació torna a començar cada minut, per no omplir la memòria. El `#` és el número de la interrogació, el mateix
 que diu el test (`va per la #548`). Una pregunta sense cap `←` amb el seu número és
 una que no ha tornat. En vermell, `✖ CRC DOLENT`, `✖ trama a mitges` o `✖ byte trencat`.
 

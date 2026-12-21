@@ -34,7 +34,8 @@ def _share(t: NodeTally) -> str:
     return "-" if not t.tx else f"{100 * t.ok / t.tx:.0f}% de {t.tx}"
 
 
-HELP = "Enter = següent · a = anterior · un número = aquella velocitat · q = acabar"
+HELP = ("Enter = següent · a = anterior · un número = aquella velocitat · "
+        "v = congelar el Logic 2 · q = acabar")
 
 
 class Keys:
@@ -46,6 +47,7 @@ class Keys:
         self._say = say
         self._lines: queue.Queue[str] = queue.Queue()
         self._next: str | None = None
+        self.on_view: Callable[[], None] | None = None
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self) -> None:
@@ -59,6 +61,8 @@ class Keys:
             line = self._lines.get()
             if line in ("", "a", "q") or (line.isdigit() and int(line) >= 300):
                 self._next = line
+            elif line == "v" and self.on_view is not None:
+                self.on_view()
             else:
                 self._say(f"   no ho entenc: {line!r}.  {HELP}")
         return self._next is not None
@@ -80,6 +84,8 @@ def generate(session: Callable[[int], AbstractContextManager[BusMaster]], bauds:
     """
     rows: list[dict[str, Any]] = []
     bauds = list(bauds)
+    if keys is not None and verifier is not None:
+        keys.on_view = verifier.freeze
     lap, k = 1, 0
     try:
         while True:

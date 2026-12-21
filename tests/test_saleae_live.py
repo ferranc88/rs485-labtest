@@ -166,7 +166,10 @@ class FakeWindow:
     """El Logic 2: apunta quan li fan gravar."""
 
     def __init__(self, works=True):
-        self.log, self.works = [], works
+        self.log, self.works, self.view_ms = [], works, 0
+
+    def only_frames(self, names):
+        self.names = names
 
     def record(self):
         self.log.append("grava")
@@ -197,6 +200,26 @@ def test_with_logic2_each_step_is_measured_and_then_recorded_live(tmp_path, monk
 
 
 # ------------------------------------------------------------------ CLI
+def test_logic2_can_be_frozen_and_starts_over_now_and_then(tmp_path, monkeypatch):
+    monkeypatch.setattr("rs485_labtest.saleae_live.MEASURE_S", 0.3)
+    monkeypatch.setattr("rs485_labtest.saleae_live.LIVE_S", 0.5)
+    m = BusMaster(PacedBus(1), [1], seed=1, timeout=0.03, revert_s=0.3)
+    window, said = FakeWindow(), []
+    v = StepVerifier(FakeSaleae(m), m, str(tmp_path), window=window)
+    v.say = said.append
+    timers = [threading.Timer(t, v.freeze) for t in (1.8, 2.9)]       # congela i descongela
+    try:
+        for t in timers:
+            t.start()
+        with v.around(dict(stage="genera", value=230400, unit="bps", baud=230400)):
+            m.run_traffic(lambda k: (4, 8), 0, 0, 3.4)
+    finally:
+        v.close()
+    assert window.log[:4] == ["atura", "grava", "atura", "grava"]     # cada LIVE_S, de nou
+    assert "CONGELAT" in said[0] and "en directe" in said[1]
+    assert window.log[-1] == "atura" and 4 < window.view_ms < 7
+
+
 def test_a_step_shorter_than_the_measure_does_not_start_a_recording(tmp_path):
     m = BusMaster(PacedBus(1), [1], seed=1, timeout=0.03, revert_s=0.3)
     window = FakeWindow()

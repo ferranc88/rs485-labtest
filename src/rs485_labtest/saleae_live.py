@@ -22,11 +22,13 @@ from collections.abc import Iterator
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Callable
 
 from .bus import BusMaster
+from .logic2 import view_for
 from .wire import analyze, cable_text, load_capture, pc_signal, verdict
 
+LIVE_S = 60.0                       # al Logic 2, cada quan es torna a comencar la gravacio
 MEASURE_S = 3.0                     # amb el Logic 2: captura de mesura de cada esglao
 MIN_CAPTURE_S = 0.15
 BACKLOG = 3                         # si n'hi ha mes per analitzar, el PC no dona l'abast
@@ -91,6 +93,8 @@ class StepVerifier:
         self._step: list[Future[dict[str, Any]]] = []
         self._skipped = 0
         self.error: BaseException | None = None
+        self._freeze = threading.Event()       # l'operador vol congelar o descongelar
+        self.say: Callable[[str], None] = print
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -144,11 +148,14 @@ class StepVerifier:
                         t1 = time.perf_counter()
                     snapshot = list(trace)             # la central hi va afegint
                     self._submit(sub, self._inside(snapshot, t0, t1), step)
+                    if self.window is not None and not stop.is_set():
+                        self.window.view_ms = view_for(int(rec["baud"]))
+                        self.window.only_frames([n for n in getattr(
+                            self.probe, "channels", {}).values() if not n.endswith(".DE")])
                     # si l'estona ja s'ha acabat, no val la pena engegar res
                     if self.window is not None and not stop.is_set() and self.window.record():
                         master.trace = None            # ja esta mesurat: que no creixi
-                        stop.wait()                    # el Logic 2 grava en directe
-                        self.window.stop()
+                        self._live(stop)
                         return
             except BaseException as exc:               # que no mati el test
                 self.error = exc
@@ -161,6 +168,35 @@ class StepVerifier:
             stop.set()
             thread.join(timeout=30)
             self.master.trace = None
+
+    def freeze(self) -> None:
+        """Congela el Logic 2 per mirar una trama amb calma, o torna al directe."""
+        if self.window is None:
+            self.say("   no hi ha el Logic 2 obert")
+        else:
+            self._freeze.set()
+
+    def _live(self, stop: threading.Event) -> None:
+        """El Logic 2 grava fins que s'acaba l'estona, sense omplir la memoria."""
+        self._freeze.clear()
+        frozen = False
+        since = time.monotonic()
+        while not stop.wait(0.1):
+            if self._freeze.is_set():
+                self._freeze.clear()
+                frozen = not frozen
+                if frozen:
+                    self.window.stop()
+                    self.say("   Logic 2 CONGELAT (el test continua). v = tornar al directe")
+                else:
+                    self.window.record()
+                    since = time.monotonic()
+                    self.say("   Logic 2 en directe")
+            elif not frozen and time.monotonic() - since > LIVE_S:
+                self.window.stop()
+                self.window.record()
+                since = time.monotonic()
+        self.window.stop()
 
     def check(self, rec: dict[str, Any]) -> dict[str, Any] | None:
         if not self._step and self.error is None:

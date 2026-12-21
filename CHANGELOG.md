@@ -8,6 +8,21 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-21
+
+### Added
+- Al Logic 2, cada trama porta la **velocitat mesurada** i quant es desvia de la
+  demanada, tant sobre el senyal com a la taula, amb el silenci que la precedeix.
+- La taula s'obre sola i només hi ha trames, no els bytes solts.
+- `v` (mode manual) **congela** el Logic 2 per mirar una trama amb calma; el test
+  continua.
+- El zoom s'ajusta a cada velocitat: hi cap una pregunta amb la seva resposta.
+
+### Fixed
+- El Logic 2 podia arribar a 4 GB i deixar l'equip sense memòria. La gravació torna a
+  començar cada minut, les pestanyes velles es tanquen encara que no es vegin, un
+  Logic 2 massa gros es torna a obrir, i amb poca memòria lliure no es grava.
+
 ## [0.12.1] - 2026-12-21
 
 ### Fixed
