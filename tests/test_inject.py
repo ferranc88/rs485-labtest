@@ -219,3 +219,27 @@ def test_manual_keeps_sending_live_until_enter(monkeypatch, tmp_path):
     assert len(ports[0].out) > res[0]["sent"]        # ha seguit enviant despres de mesurar
     nums = [int.from_bytes(d[2:6], "little") for d in ports[0].out]
     assert nums == list(range(1, len(nums) + 1))
+
+
+def test_a_first_bit_eaten_on_the_way_is_measured_and_named():
+    sent, baud = messages(), 460800
+    entry, frames = cable(sent, baud)
+    bit = 1 / baud
+    starts = {round(t, 9) for t, _ in frames}
+
+    def late(us):                                    # la baixada despres del silenci, tard
+        return Signal(1, [t + us * 1e-6 if any(abs(t - x) < 1e-7 for x in starts) else t
+                          for t in entry.edges], entry.end)
+
+    def de(us):
+        return spans([(t + us * 1e-6, t + len(d) * 10 * bit + 5e-5) for t, d in frames])
+
+    r = examine({"C.RO": entry, "M1.DI": late(0.43), "M1.DE": de(0.87)}, sent, baud)
+    assert r["points"]["C.RO"]["first_pct"] == pytest.approx(100, abs=2)
+    assert r["points"]["M1.DI"]["first_pct"] == pytest.approx(80, abs=2)
+    assert r["enables"]["M1.DE"]["first_pct"] == pytest.approx(60, abs=2)
+    assert r["conv_ok"] is True and "s'escurça pel camí" in "".join(lines(r, str))
+    assert "100% → 80% → 6" in table([r])[2]
+    assert r["enables"]["M1.DE"]["drops"] == 0       # engegar-se tard no es apagar-se
+    r = examine({"C.RO": entry, "M1.DI": late(0.43), "M1.DE": de(1.4)}, sent, baud)
+    assert r["conv_ok"] is False and "només hi surt el 3" in r["conv_why"][0]

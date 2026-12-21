@@ -8,6 +8,15 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-21
+
+### Added
+- `injecta` mesura quant queda del **primer bit** de cada missatge al driver del màster,
+  al del mòdul i al bus. És el que ve després d'un silenci i el que cada etapa escurça.
+
+### Fixed
+- Un driver que s'engega una mica tard es donava per apagat a mitja trama.
+
 ## [0.14.0] - 2026-12-21
 
 ### Added

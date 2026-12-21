@@ -14,6 +14,7 @@ Noms de les puntes: ``C`` es el convertidor de la central; qualsevol altre nom
 from __future__ import annotations
 
 import bisect
+import json
 import math
 import os
 import random
@@ -41,6 +42,7 @@ from .wire import (
 SETTLE_S = 0.5                     # la captura ja mira abans del primer i despres de l'ultim
 PAUSE_S = 0.003                    # silenci entre missatges
 TICK_S = 10.0
+FIRST_BAD, FIRST_LOW = 50.0, 80.0  # % que queda del primer bit: per sota de mig, no es llegeix
 SAME_PCT = 99.9                    # canvis que han de coincidir per dir que es el mateix senyal
 
 # (nom, bytes, de que son)
@@ -108,7 +110,8 @@ def _driver(de: Signal, di: Point, active_low: bool) -> tuple[int, int]:
                 at = spans[i][1]
             i += 1
         offs.append((at, f.t1 - 2 * bit))
-        offs = [(a, b) for a, b in offs if b - a > bit / 4]
+        # engegar-se una mica tard nomes escurca el primer bit: es mesura a part
+        offs = [(a, b) for a, b in offs if b - a > (bit if a == f.t0 else bit / 4)]
         drops += bool(offs)
         zero = False
         for a, b in offs:
@@ -123,6 +126,29 @@ def _driver(de: Signal, di: Point, active_low: bool) -> tuple[int, int]:
 
 def _bursts(edges: list[float]) -> list[float]:
     return [t for i, t in enumerate(edges) if not i or t - edges[i - 1] > PAUSE_S / 2]
+
+
+def _first_bit(sig: Signal, baud: float, de: Signal | None = None) -> float | None:
+    """Quant queda del primer bit de cada missatge, en % (mediana).
+
+    Es el que ve despres del silenci, i el que mes pateix: cada etapa triga a
+    despertar-se i li'n menja un tros. Els missatges comencen per 0xA5, o sigui que el
+    primer zero fa exactament un bit. Amb ``de``, el que en surt al bus: nomes compta
+    quan el driver ja es engegat.
+    """
+    ons = [a for a, _ in de.high_spans()] if de is not None else []
+    left = []
+    for t in _bursts(sig.edges):
+        i = bisect.bisect_left(sig.edges, t)
+        if i + 1 >= len(sig.edges) or sig.before(i) == 0:
+            continue
+        end, start = sig.edges[i + 1], t
+        if de is not None:
+            j = bisect.bisect_left(ons, t - 50e-6)
+            if j < len(ons) and ons[j] < end:
+                start = max(t, ons[j])
+        left.append((end - start) * baud * 100)
+    return statistics.median(left) if left else None
 
 
 def same_signal(a: Signal, b: Signal, baud: float) -> dict[str, float] | None:
@@ -162,7 +188,8 @@ def examine(signals: dict[str, Signal], sent: list[dict[str, Any]], baud: int,
             by_kind[k] = [sum(s in p.req for s in seqs), len(seqs)]
         d = dict(out=_is_out(n), seen=len(p.req), activity=len(p.sig.edges), kinds=by_kind,
                  expected=len(base), arrived=sum(s in p.req for s in base),
-                 bits=measure_bits(p.sig, list(p.req.values()), p.decoded_at), same=None)
+                 bits=measure_bits(p.sig, list(p.req.values()), p.decoded_at), same=None,
+                 first_pct=_first_bit(p.sig, baud))
         if _is_out(n) and source is not None:
             d["same"] = same_signal(source.sig, p.sig, baud)
         if not p.req:                                # potser la punta es en un altre pin
@@ -175,7 +202,8 @@ def examine(signals: dict[str, Signal], sent: list[dict[str, Any]], baud: int,
         if di is not None and di.req:
             drops, lost = _driver(sig, di, de_active_low)
             out["enables"][n] = dict(hold_us=_enable(n, sig, di, None, de_active_low)["hold_us"],
-                                     drops=drops, lost=lost)
+                                     drops=drops, lost=lost, first_pct=_first_bit(
+                                         di.sig, baud, sig.inverted() if de_active_low else sig))
     out["pc_ok"], out["pc_why"] = _judge_pc(out)
     out["conv_ok"], out["conv_why"] = _judge_converter(out)
     return out
@@ -231,6 +259,9 @@ def _judge_converter(r: dict[str, Any]) -> tuple[bool | None, list[str]]:
     for n, e in r["enables"].items():
         if e["lost"]:
             why.append(f"{n}: en {e['lost']} missatges el driver s'apaga amb zeros a mig enviar")
+        if e["first_pct"] is not None and e["first_pct"] < FIRST_BAD:
+            why.append(f"al bus dels mòduls només hi surt el {e['first_pct']:.0f}% del primer bit "
+                       "de cada missatge (per sota del 50% no es pot llegir)")
     return not why, why
 
 
@@ -246,6 +277,12 @@ def lines(r: dict[str, Any], mark: Callable[[bool], str]) -> list[str]:
     out.append(f"2. Al driver del mòdul hi surt el mateix?               {say(r['conv_ok'])}")
     out += [f"      - {w}" for w in r["conv_why"]]
     out += [_detail(n, p) for n, p in r["points"].items() if p["out"]]
+    stages = [(f"a {n}", p["first_pct"]) for n, p in r["points"].items()]
+    stages += [("al bus dels mòduls", e["first_pct"]) for e in r["enables"].values()]
+    shown = [(w, v) for w, v in stages if v is not None]
+    if any(v < FIRST_LOW for _, v in shown):
+        out.append("      ATENCIÓ, el primer bit de cada missatge s'escurça pel camí: "
+                   + ", ".join(f"{v:.0f}% {w}" for w, v in shown))
     for n, e in r["enables"].items():
         if e["drops"] and not e["lost"]:
             out.append(f"      {n}: s'apaga a mitja trama en {e['drops']} missatges, però només "
@@ -270,13 +307,18 @@ def table(results: list[dict[str, Any]]) -> list[str]:
     """Taula final (markdown), amb un patro per columna."""
     names = [k for k, _, _ in PATTERNS]
     out = ["| Velocitat | PC → driver màster | driver màster → driver mòdul | "
-           + " | ".join(names) + " |", "|---|---|---|" + "---|" * len(names)]
+           + " | ".join(names) + " | primer bit (màster → mòdul → bus) |",
+           "|---|---|---|" + "---|" * (len(names) + 1)]
     for r in results:
         if r["error"]:
-            out.append(f"| {r['baud']} | {r['error']} | - |" + " - |" * len(names))
+            out.append(f"| {r['baud']} | {r['error']} | - |" + " - |" * (len(names) + 1))
             continue
         p = next((p for p in r["points"].values() if p["out"]), None)
         cells = [f"{s}/{t}" for s, t in p["kinds"].values()] if p else ["-"] * len(names)
+        first = [x["first_pct"] for x in (*(q for q in r["points"].values() if not q["out"]),
+                                          *(q for q in r["points"].values() if q["out"]),
+                                          *r["enables"].values())]
+        cells.append(" → ".join("?" if v is None else f"{v:.0f}%" for v in first))
         out.append(f"| {r['baud']} | {_cell(r['pc_ok'])} | {_cell(r['conv_ok'])} | "
                    + " | ".join(cells) + " |")
     return out
@@ -356,6 +398,8 @@ def _measure(ser: Transport, verifier: Any, seconds: float, sub: str, parity: st
         time.sleep(SETTLE_S)
         sent = send_messages(ser, seconds, seed)
         time.sleep(SETTLE_S)
+    with open(os.path.join(sub, "enviat.json"), "w", encoding="utf-8") as f:
+        json.dump(sent, f)
     return examine(load_capture(sub), sent, ser.baudrate, parity, stopbits, de_active_low)
 
 
