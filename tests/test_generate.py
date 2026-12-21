@@ -101,7 +101,9 @@ def test_the_table_unmasks_a_module_at_another_speed(tmp_path):
     good, bad = table(rows, {1: "A", 2: "B"})[2:4]
     assert "| SÍ: demanat 115200, mesurat 1152" in good and "idèntics, byte a byte" in good
     assert "| **NO**: la velocitat real és 1536" in bad and "(+6.7%)" in bad
-    assert "NO genera el que toca a 144000 bps" in conclusion(rows)[0]
+    text = conclusion(rows)
+    assert "genera el que toca a 115200 bps" in text[0]
+    assert "A 144000 bps el senyal ja no és bo a conv1.RO: pot ser el PC" in text[-1]
 
 
 def test_cli_without_saleae(monkeypatch, tmp_path, capsys):

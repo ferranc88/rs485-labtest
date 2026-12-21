@@ -143,17 +143,25 @@ def conclusion(rows: list[dict[str, Any]]) -> list[str]:
     checked = [r for r in rows if (r["wire"] or {}).get("pc")]
     if not checked:
         return []
-    bad = sorted({r["baud"] for r in checked if not r["wire"]["pc"]["ok"]})
-    if bad:
-        return ["El PC NO genera el que toca a " + ", ".join(map(str, bad)) + " bps. A aquestes "
-                "velocitats el resultat dels mòduls no diu res dels convertidors."]
     point = checked[0]["wire"]["pc"]["point"]
-    total = sum(r["wire"]["pc"]["seen"] for r in checked)
-    out = [f"El PC genera el que toca a totes les velocitats provades: {total} missatges "
-           f"comprovats pel Saleae a {point}, tots idèntics i a la velocitat demanada."]
-    failing = sorted({r["baud"] for r in checked
-                      if any(n["ok"] < n["tx"] for n in r["nodes"].values())})
-    if failing:
-        out.append("Els mòduls fallen a " + ", ".join(map(str, failing)) + " bps. Com que a "
-                   f"{point} el senyal és bo, el problema és de {point} cap enllà, no del PC.")
+    good = [r for r in checked if r["wire"]["pc"]["ok"]]
+    bad = sorted({r["baud"] for r in checked if not r["wire"]["pc"]["ok"]})
+    out = []
+    if good:
+        total = sum(r["wire"]["pc"]["seen"] for r in good)
+        where = ("totes les velocitats provades" if not bad else
+                 ", ".join(str(b) for b in sorted({r["baud"] for r in good})) + " bps")
+        out.append(f"El PC genera el que toca a {where}: {total} missatges comprovats pel "
+                   f"Saleae a {point}, tots idèntics i a la velocitat demanada.")
+        failing = sorted({r["baud"] for r in good
+                          if any(n["ok"] < n["tx"] for n in r["nodes"].values())})
+        if failing:
+            out.append("Els mòduls fallen a " + ", ".join(map(str, failing)) + " bps. Com que "
+                       f"a {point} el senyal és bo, el problema és de {point} cap enllà, no "
+                       "del PC.")
+    if bad:
+        out.append("A " + ", ".join(map(str, bad)) + f" bps el senyal ja no és bo a {point}"
+                   + (": pot ser el PC, el seu adaptador, el cable o el receptor d'aquell "
+                      "convertidor" if (point or "").upper().endswith(".RO") else "")
+                   + ". A aquestes velocitats el resultat dels mòduls no serveix.")
     return out

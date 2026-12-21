@@ -8,6 +8,12 @@ La numeracio arrenca a 0.3.0: les "versions" 1.x/2.x eren l'script monolitic
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-21
+
+### Fixed
+- Si el senyal no és bo a la sortida d'un receptor, la conclusió ja no en culpa el PC:
+  també pot ser l'adaptador, el cable o aquell receptor.
+
 ## [0.11.0] - 2026-12-21
 
 ### Added
